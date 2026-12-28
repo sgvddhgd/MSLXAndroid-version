@@ -447,14 +447,45 @@ function probeCommunity(){
         function(){ if(!d){ d=true; clearTimeout(t); res(false); } });
   });
 }
+/* 轻量档：只用社区库里独立的镜头光晕 / Bloom 阶段 + AgX，不拉 30MB 资源 */
+function initCommunityLite(){
+  probeCommunity().then(function(ok){
+    if(!ok){ log('视觉增强（社区）: 资源不可达，官方天空与底图照常'); return; }
+    return Promise.resolve(import(COMMUNITY_BASE+'/src/index.js')).then(function(mod){
+      log('视觉增强（社区）: 模块已加载，挂载轻量后处理阶段');
+      try{
+        communityLens=new mod.LensFlareBloomStage(viewer,{
+          bloomIntensity:VISUAL_CFG.lensBloom,
+          ghostIntensity:VISUAL_CFG.lensGhost,
+          haloIntensity:VISUAL_CFG.lensHalo});
+        communityLens.init();
+      }catch(e){ log('视觉增强（社区）: 镜头光晕未生效（'+e.message+'）'); }
+      if(VISUAL_CFG.agx) try{
+        communityAgx=new Cesium.PostProcessStage(makeAgxStage());
+        viewer.scene.postProcessStages.add(communityAgx);
+      }catch(e){ log('视觉增强（社区）: 色调映射未生效（'+e.message+'）'); }
+      var n=viewer.scene.postProcessStages.length;
+      if(n){ communityOk=true;
+        log('视觉增强（社区）: 已就绪（'+n+' 个社区后处理阶段：镜头光晕 / Bloom / AgX）');
+        log('视觉增强（社区）: 太阳方向取原生 sunDirectionWC，拖时间轴即联动');
+      }else log('视觉增强（社区）: 轻量阶段未挂载，官方天空与底图照常');
+    });
+  }).catch(function(e){
+    try{ var st=viewer.scene.postProcessStages;
+      while(st.length) st.remove(st.get(0)); }catch(e2){}
+    log('视觉增强（社区）: 轻量档已降级（'+e.message+'），官方天空与底图照常');
+  });
+}
+
 function initCommunityVisual(){
   if(!VISUAL_CFG.enabled) return;
   if(HW&&HW.lowEnd&&!VISUAL_CFG.forceCommunity){
-    /* 官方 skyBox / skyAtmosphere 保持不动 —— 它们本来就是 Cesium 自带的大气视觉，
-       且不吃体积云 raymarch 的算力。低档挂社区管线只会得到「渲染出错」。 */
-    log('视觉增强（社区）: 检测到低端 GPU（'+HW.why+'），本次不挂载体积云管线');
-    log('视觉增强（社区）: 官方星图天空盒与大气保持开启，画面稳定优先');
-    log('视觉增强（社区）: 换高端设备或把 VISUAL_CFG.forceCommunity 改 true 可强制加载');
+    /* 不跳过社区库本身：只跳过 30MB 预计算纹理 + 体积云 raymarch 的重型管线。
+       社区模块里独立的 LensFlareBloomStage 是单个 PostProcessStage，太阳方向直接
+       取 Cesium 原生 uniformState.sunDirectionWC，低端 GPU 也扛得住。 */
+    log('视觉增强（社区）: 检测到低端 GPU（'+HW.why+'），启用轻量档');
+    log('视觉增强（社区）: 跳过体积云 / Bruneton 大气（约 30MB 预计算纹理 + raymarch）');
+    initCommunityLite();
     return;
   }
   probeCommunity().then(function(ok){
