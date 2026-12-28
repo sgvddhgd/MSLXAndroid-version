@@ -4,33 +4,40 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>三维地球</title>
-<!-- 社区视觉增强库是 ES module。three 仅被它内部用于把 .bin 解析成 3D 纹理，
-     不参与任何画面渲染；画面 100% 由 Cesium 自己的渲染管线输出。 -->
+<!-- three 是唯一出画面的渲染器；Cesium 仅保留原生控件、时钟与相机输入。
+     Cesium 画布完全透明且不输出像素，因此不存在两层画面叠合。 -->
 <script type="importmap">
 {"imports":{
-  "dat.gui":"https://cdn.jsdelivr.net/npm/dat.gui@0.7.9/build/dat.gui.module.js",
-  "three":"https://cdn.jsdelivr.net/npm/three@0.150.1/build/three.module.js"
+  "three":"https://cdn.jsdelivr.net/npm/three@0.150.1/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.150.1/examples/jsm/",
+  "dat.gui":"https://cdn.jsdelivr.net/npm/dat.gui@0.7.9/build/dat.gui.module.js"
 }}
 </script>
 <style>
-  html,body,#cesiumContainer{width:100%;height:100%;margin:0;padding:0;overflow:hidden;background:#000}
-  /* 社区库自带的 dat.gui 调参面板：启用，稍下移避开原生工具栏 */
+  html,body{width:100%;height:100%;margin:0;padding:0;overflow:hidden;background:#000;
+    font-family:"Microsoft YaHei","PingFang SC",sans-serif}
+  /* 唯一可见画布 */
+  #gl{position:absolute;inset:0;z-index:0;display:block;width:100%;height:100%;pointer-events:none}
+  /* Cesium 只负责控件 DOM、时钟与相机输入；只有它的 canvas 透明，控件照常显示 */
+  #cesiumContainer{position:absolute;inset:0;z-index:1;background:transparent}
+  #cesiumContainer .cesium-widget,#cesiumContainer .cesium-viewer{background:transparent!important}
+  #cesiumContainer canvas{opacity:0!important;background:transparent!important}
+  /* Cesium 只是输入层，它自己的渲染错误与 three.js 画面无关，不该弹面板盖住地球 */
+  .cesium-widget-errorPanel{display:none!important}
   .dg.ac{top:44px!important;right:8px!important;z-index:130!important}
-  .dg.main{font-family:"Microsoft YaHei","PingFang SC",sans-serif;max-height:70vh;overflow-y:auto}
+  .dg.main{font-family:inherit;max-height:70vh;overflow-y:auto}
 </style>
 </head>
 <body>
+<canvas id="gl"></canvas>
 <div id="cesiumContainer"></div>
 
 <script>
 /* ================================================================
-   0. 日志与环境
+   0. 日志 / 环境 / Cesium 库加载
    ================================================================ */
 function plain(s){ return String(s).replace(/<[^>]+>/g,''); }
 function log(s){ console.log('[三维地球] '+plain(s)); }
-function setB(t){ console.log('[三维地球] 底图：'+plain(t)); }
-function card(t,b){ console.warn('[三维地球] '+t+'\n'+plain(b)); }
-
 (function(){
   var u=navigator.userAgent,n='?',c='标准';
   if(/HuaweiBrowser\/([\d.]+)/.test(u))n='华为浏览器 '+RegExp.$1;
@@ -40,12 +47,9 @@ function card(t,b){ console.warn('[三维地球] '+t+'\n'+plain(b)); }
   try{ var cv=document.createElement('canvas'),g=cv.getContext('webgl2')||cv.getContext('webgl');
     var d=g&&g.getExtension('WEBGL_debug_renderer_info');
     log('图形接口 : '+(g?'WebGL 可用':'WebGL 不可用')+
-      (d?'  '+String(g.getParameter(d.UNMASKED_RENDERER_WEBGL)).slice(0,34):'')); }catch(e){}
+      (d?'  '+String(g.getParameter(d.UNMASKED_RENDERER_WEBGL)).slice(0,40):'')); }catch(e){}
 })();
 
-/* ================================================================
-   1. 库文件加载（社区视觉增强库基于 1.132，故首选 1.132）
-   ================================================================ */
 var CDNS=[
  ['unpkg','https://unpkg.com/cesium@1.132.0/Build/Cesium'],
  ['淘宝','https://registry.npmmirror.com/cesium/1.132.0/files/Build/Cesium'],
@@ -56,200 +60,115 @@ function loadCDN(){
   var nm=CDNS[ci][0],base=CDNS[ci][1];
   log('── 加载 ──'); log('尝试 : '+nm);
   window.CESIUM_BASE_URL=base+'/';
-  var l=document.createElement('link');l.rel='stylesheet';l.href=base+'/Widgets/widgets.css';
-  document.head.appendChild(l);
+  var l=document.createElement('link');l.rel='stylesheet';l.href=base+'/Widgets/widgets.css';document.head.appendChild(l);
   var s=document.createElement('script');s.src=base+'/Cesium.js';
   s.onload=function(){ if(typeof Cesium==='undefined'){ci++;loadCDN();return;}
     log('三维地球库版本 : '+Cesium.VERSION); boot(); };
   s.onerror=function(){ci++;loadCDN();};
   document.head.appendChild(s);
 }
-var viewer=null, builds=null;
 
-/* ================= 原生控件文案汉化 =================
-   只改界面可见文字与提示属性，不碰接口名、地址、变量名，也不新增界面元素 */
-var ZH={
-  /* 地名搜索 */
-  'Enter an address or landmark...':'请输入地址或地标…',
-  'Enter address or landmark':'输入地址或地标',
-  'Search for a location':'搜索地点',
-  'Search':'搜索地点',
-  /* 右上角工具提示 */
-  'View Home':'回到初始视角',
-  'Reset the camera view':'重置相机视角',
-  'Focus camera on object':'将相机对准目标',
-  'Navigation Instructions':'操作教程',
-  'Select imagery and terrain':'选择影像与地形',
-  'Columbus View':'哥伦布视图',
-  '2D':'二维视图','3D':'三维视图',
-  'Imagery':'影像','Terrain':'地形','Other':'其他','Cesium ion':'推荐（Cesium ion）',
-  /* ===== 操作教程（帮助面板）逐句原文 ===== */
-  'Navigation Help':'操作教程',
-  'Mouse':'鼠标','Touch':'触控',
-  'Pan view':'平移视图','Zoom view':'缩放视图',
-  'Rotate view':'旋转视图','Tilt view':'倾斜视图',
-  'Pan':'平移','Zoom':'缩放','Rotate':'旋转','Tilt':'俯仰',
-  'Left click + drag':'按住左键拖动',
-  'Right click + drag, or':'按住右键拖动，或',
-  'Mouse wheel scroll':'滚动鼠标滚轮',
-  'Middle click + drag, or':'按住中键拖动，或',
-  'CTRL + Left/Right click + drag':'按住 Ctrl 与左/右键拖动',
-  'One finger drag':'单指拖动',
-  'Two finger pinch':'双指捏合',
-  'Two finger drag, same direction':'双指同向拖动',
-  'Two finger drag, opposite direction':'双指反向拖动',
-  /* ===== 底图选择器：地图提供商名称 ===== */
-  'Bing Maps Aerial':'必应航空影像',
-  'Bing Maps Aerial with Labels':'必应航空影像（带标注）',
-  'Bing Maps Roads':'必应道路地图',
-  'Sentinel-2':'哨兵二号卫星影像',
-  'Blue Marble':'蓝色弹珠',
-  'Earth at night':'地球之夜',
-  'Natural Earth&nbsp;II':'自然地球 II',
-  'Natural Earth II':'自然地球 II',
-  'ESRI World Imagery':'Esri 世界影像',
-  'Esri World Imagery':'Esri 世界影像',
-  'ESRI World Street Map':'Esri 世界街道图',
-  'ESRI National Geographic':'Esri 国家地理',
-  'Esri World Ocean':'Esri 世界海洋',
-  'Esri National Geographic':'Esri 国家地理',
-  'Esri World Street Map':'Esri 世界街道图',
-  'OpenStreetMap':'开放街道图',
-  'OpenStreetMap Imagery':'开放街道图影像',
-  'Mapbox Satellite':'Mapbox 卫星影像',
-  'Mapbox Streets':'Mapbox 街道图',
-  'Mapbox Streets Classic':'Mapbox 街道图（经典）',
-  'Stamen Watercolor':'水彩地图',
-  'Stamen Toner':'黑白地图',
-  'Cesium World Imagery':'Cesium 世界影像',
-  'Cesium World Terrain':'Cesium 世界地形',
-  'WGS84 Ellipsoid':'WGS84 椭球',
-  'Ellipsoid':'椭球体',
-  /* ===== 底图选择器：提供商说明（悬停提示） ===== */
-  'Bing Maps aerial imagery, provided by Cesium ion':'必应航空影像，由 Cesium ion 提供',
-  'Bing Maps aerial imagery with labels, provided by Cesium ion':'必应航空影像（带标注），由 Cesium ion 提供',
-  'Bing Maps standard road maps, provided by Cesium ion':'必应标准道路地图，由 Cesium ion 提供',
-  'WGS84 standard ellipsoid, also known as EPSG:4326':'WGS84 标准椭球，又称 EPSG:4326',
-  'High-resolution global terrain tileset curated from several datasources and hosted by Cesium ion':'高分辨率全球地形瓦片集，由多源数据整合并由 Cesium ion 托管',
-  /* 动画与时间轴 */
-  'Play':'播放','Pause':'暂停','Today':'今天','Real-time':'实时',
-  'Jan':'1月','Feb':'2月','Mar':'3月','Apr':'4月','May':'5月','Jun':'6月',
-  'Jul':'7月','Aug':'8月','Sep':'9月','Oct':'10月','Nov':'11月','Dec':'12月',
-  /* 全屏 */
-  'Fullscreen':'全屏','Exit Fullscreen':'退出全屏',
-  'Full screen unavailable':'当前不支持全屏',
-  /* 信息框与报错 */
-  'Loading...':'加载中…',
-  'No description':'暂无描述',
-  'An error occurred while rendering. Rendering has stopped.':'渲染出错，已停止渲染。',
+var viewer=null;
+var HW=(function(){
+  try{
+    var cv=document.createElement('canvas'),g=cv.getContext('webgl2')||cv.getContext('webgl');
+    var d=g&&g.getExtension('WEBGL_debug_renderer_info');
+    var s=d?String(g.getParameter(d.UNMASKED_RENDERER_WEBGL)):'';
+    var m=/Adreno \(TM\) (\d+)/.exec(s)||/Adreno(\d+)/.exec(s);
+    var low=!!(m&&Number(m[1])<640)||/Mali-[GT]?[4-7]\d\d/.test(s)||!g.getExtension('WEBGL_color_buffer_float');
+    return {lowEnd:low,gpu:s,why:m?('Adreno '+m[1]+'（入门级）'):s.slice(0,32)};
+  }catch(e){ return {lowEnd:false,gpu:'',why:''}; }
+})();
+log('硬件档位 : '+(HW.lowEnd?'低端':'标准')+' / '+HW.gpu.slice(0,52));
+
+function boot(){
+  Cesium.Ion.defaultAccessToken='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub25jZSI6Im9yZ25PZGxxcFJ6M2JjWHkiLCJqdGkiOiI1NzdlMzZmNC1lYThhLTQ2OTUtOTBjOC1hOTgxNjk2NmVhODkiLCJpZCI6NDk0ODkwLCJpc3MiOiJodHRwczovL2FwaS5jZXNpdW0uY29tIiwiYXVkIjoidW5kZWZpbmVkX2RlZmF1bHQiLCJpYXQiOjE3ODk0MzgwOTV9.byYgEIuGWd435amZ3eKqJe3IuHTktSxduRoMLYSdCFQ';
+  /* 保留原生「选择影像与地形」（地图提供商列表）；Cesium 画布不出像素，
+     globe.show=false + 天空/日月全关 → 只把控件、clock、相机控制器与底图选择状态交给 three.js */
+  viewer=new Cesium.Viewer('cesiumContainer',{
+    geocoder:false,animation:true,timeline:true,navigationHelpButton:true,
+    baseLayerPicker:true,sceneModePicker:true,fullscreenButton:true,homeButton:true});
+  try{
+    viewer.scene.globe.show=false;
+    viewer.scene.skyBox=undefined; viewer.scene.skyAtmosphere=undefined;
+    viewer.scene.sun=undefined; viewer.scene.moon=undefined;
+    viewer.scene.backgroundColor=Cesium.Color.TRANSPARENT;
+    viewer.shadows=false; viewer.scene.shadowMap.enabled=false;
+  }catch(e){}
+  try{
+    viewer.scene.renderError.addEventListener(function(s,e){
+      log('输入层（Cesium）内部渲染告警，已忽略，不影响 three.js 画面：'+(e&&e.message||''));
+    });
+  }catch(e){}
+  initZh();
+  log('渲染 : 单层画面（three.js 出全部像素；Cesium 画布全透明，仅控件/时钟/相机输入）');
+  window.dispatchEvent(new Event('cesium-ready'));
+}
+
+/* 原生控件汉化（沿用既有映射，仅作用于控件 DOM） */
+var ZH_MAP={
+  'Enter an address or landmark':'请输入地址或地标…','Search':'搜索',
+  'Imagery':'影像','Terrain':'地形','Other':'其他',
+  '2D':'二维','3D':'三维','Columbus View':'哥伦布视图',
+  'Full screen':'全屏','Exit full screen':'退出全屏',
+  'Home':'回到初始视角','Click to go home':'点击回到初始视角',
+  'Information':'信息','Help':'操作帮助','Mouse':'鼠标','Touch':'触控',
+  'Pan view':'平移视图','Zoom view':'缩放视图','Rotate view':'旋转视图','Tilt view':'倾斜视图',
+  'Left click + drag':'左键拖拽','Right click + drag, or':'右键拖拽，或',
+  'CTRL + Left/Right click + drag':'Ctrl + 左/右键拖拽','Mouse wheel':'滚轮',
+  'Mouse wheel scroll':'滚轮滚动','Middle click + drag, or':'中键拖拽，或',
+  'One finger drag':'单指拖拽','Two finger drag':'双指拖拽',
+  'Two finger pinch':'双指捏合','Two finger rotate':'双指旋转',
+  'Play':'播放','Pause':'暂停','Today (real-time)':'今天（实时）',
+  'Reverse':'倒放','Forward':'正放','Current time is out of range':'当前时间不在范围内',
   'An error occurred while rendering.  Rendering has stopped.':'渲染出错，已停止渲染。',
-  'See more...':'查看详情…',
-  'OK':'确定',
-  'Retry':'重试',
-  /* ===== 补充：1.132 版实际文案（含长说明） ===== */
-  'ArcGIS World Imagery provides one meter or better satellite and aerial imagery in many parts of the world and lower resolution satellite imagery worldwide. The map includes 15m TerraColor imagery at small and mid-scales (~1:591M down to ~1:288k) for the world. The map features Maxar imagery at 0.3m resolution for select metropolitan areas around the world, 0.5m resolution across the United States and parts of Western Europe, and 1m resolution imagery across the rest of the world. In addition to commercial sources, the World Imagery map features high-resolution aerial photography contributed by the GIS User Community. This imagery ranges from 0.3m to 0.03m resolution (down to ~1:280 nin select communities). For more information on this map, including the terms of use, visit us online at \nhttps://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9':'ArcGIS 世界影像在全球许多地区提供 1 米或更高分辨率的卫星与航空影像，其他地区为较低分辨率卫星影像。全球小中尺度（约 1:591M 至 1:288k）采用 15 米 TerraColor 影像；全球部分大都市为 0.3 米 Maxar 影像，美国及西欧部分地区为 0.5 米，其余地区为 1 米。另有 GIS 用户社区贡献的高分辨率航空摄影（0.3 米至 0.03 米）。更多信息及使用条款见：\nhttps://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9',
-  'ArcGIS World Hillshade map portrays elevation as an artistic hillshade. This map is designed to be used as a backdrop for topographical, soil, hydro, landcover or other outdoor recreational maps. The map was compiled from a variety of sources from several data providers. The basemap has global coverage down to a scale of ~1:72k. In select areas of the United States and Europe, coverage is available down to ~1:9k. For more information on this map, including the terms of use, visit us online at \nhttps://www.arcgis.com/home/item.html?id=1b243539f4514b6ba35e7d995890db1d':'ArcGIS 世界山体阴影图以艺术化晕渲表现地势，适合作为地形、土壤、水文、土地覆盖及户外休闲地图的底图。数据由多家提供方汇编，全球覆盖至约 1:72k，美国与欧洲局部可达约 1:9k。更多信息及使用条款见：\nhttps://www.arcgis.com/home/item.html?id=1b243539f4514b6ba35e7d995890db1d',
-  'ArcGIS World Ocean map is designed to be used as a base map by marine GIS professionals and as a reference map by anyone interested in ocean data.  The base map features marine bathymetry. Land features include inland waters and roads overlaid on land cover and shaded relief imagery. The map was compiled from a variety of best available sources from several data providers, including General Bathymetric Chart of the Oceans GEBCO_08 Grid, National Oceanic and Atmospheric Administration (NOAA), and National Geographic, Garmin, HERE, Geonames.org, and Esri, and various other contributors. The base map currently provides coverage for the world down to a scale of ~1:577k, and coverage down to 1:72k in US coastal areas, and various other areas. Coverage down to ~ 1:9k is available limited areas based on regional hydrographic survey data. The base map was designed and developed by Esri. For more information on this map, including our terms of use, visit us online at \nhttps://www.arcgis.com/home/item.html?id=1e126e7520f9466c9ca28b8f28b5e500':'ArcGIS 世界海洋图面向海洋 GIS 专业人员及关注海洋数据的用户，含海底地形；陆地部分叠加内陆水体、道路、土地覆盖与晕渲影像。数据汇编自 GEBCO_08、NOAA、国家地理、Garmin、HERE、Geonames.org、Esri 等来源，全球覆盖至约 1:577k，美国沿海及部分区域至 1:72k，局部基于区域水文测量可达约 1:9k。由 Esri 设计开发。更多信息及使用条款见：\nhttps://www.arcgis.com/home/item.html?id=1e126e7520f9466c9ca28b8f28b5e500',
-  'OpenStreetMap (OSM) is a collaborative project to create a free editable map of the world.\nhttp://www.openstreetmap.org':'OpenStreetMap（开放街道图）是一个协作创建可自由编辑世界地图的项目。\nhttp://www.openstreetmap.org',
-  'Based on the original basemaps created for the Knight Foundation and reminiscent of hand drawn maps, the watercolor maps from Stamen Design apply raster effect area washes and organic edges over a paper texture to add warm pop to any map.\nhttps://docs.stadiamaps.com/map-styles/stamen-watercolor/':'源自奈特基金会资助、Stamen Design 设计的手绘风格底图，在纸张纹理上叠加水彩晕染与有机边缘，为地图增添暖色层次。\nhttps://docs.stadiamaps.com/map-styles/stamen-watercolor/',
-  'Based on the original basemaps created for the Knight Foundation and the most popular of the excellent styles from Stamen Design, these high-contrast B+W (black and white) maps are the perfect backdrop for your colorful and eye-catching overlays.\nhttps://docs.stadiamaps.com/map-styles/stamen-toner/':'源自奈特基金会资助、Stamen Design 最受欢迎的高对比黑白地图风格，适合作为彩色叠加图层的底图。\nhttps://docs.stadiamaps.com/map-styles/stamen-toner/',
-  'Stadia\'s custom Alidade Smooth style is designed for maps that use a lot of markers or overlays. It features a muted color scheme and fewer points of interest to allow your added data to shine.\nhttps://docs.stadiamaps.com/map-styles/alidade-smooth/':'Stadia 自定义 Alidade Smooth 风格适合带大量标记或叠加层的地图，配色柔和、兴趣点精简，让数据更突出。\nhttps://docs.stadiamaps.com/map-styles/alidade-smooth/',
-  'Stadia Alidade Smooth Dark, like its lighter cousin, is also designed to stay out of the way. It just flips the dark mode switch on the color scheme. With the lights out, your data can now literally shine.\nhttps://docs.stadiamaps.com/map-styles/alidade-smooth-dark/':'Stadia Alidade Smooth Dark 与浅色版同样克制，只是切换为深色配色，让数据在暗色背景上更醒目。\nhttps://docs.stadiamaps.com/map-styles/alidade-smooth-dark/',
-  'Sentinel-2 cloudless by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016 and 2017).':'哨兵二号无云影像，由 EOX IT Services GmbH 制作（含 2016、2017 年经修改的哥白尼哨兵数据）。',
-  'The Earth at night, also known as The Black Marble, is a 500 meter resolution global composite imagery layer released by NASA.':'地球之夜（又称黑色弹珠）是 NASA 发布的 500 米分辨率全球合成影像图层。',
-  'Natural Earth II, darkened for contrast.\nhttp://www.naturalearthdata.com/':'自然地球 II（已调暗以增强对比）。\nhttp://www.naturalearthdata.com/',
-  'ArcGIS World Imagery':'ArcGIS 世界影像',
-  'ArcGIS World Hillshade':'ArcGIS 世界山体阴影',
-  'Esri World Ocean':'Esri 世界海洋',
-  'Stadia x Stamen Watercolor':'Stadia × Stamen 水彩地图',
-  'Stadia x Stamen Toner':'Stadia × Stamen 黑白地图',
-  'Stadia Alidade Smooth':'Stadia 柔光街道图',
-  'Stadia Alidade Smooth Dark':'Stadia 柔光街道图（深色）',
-  /* ===== 1.141 新增：谷歌地图 / Azure 地图系列 ===== */
-  'Google Maps Satellite':'谷歌地图卫星影像',
+  'See more...':'查看详情…','OK':'确定','Perspective':'透视投影','Orthographic':'正交投影',
+  'Slow performance detected.':'当前设备上运行缓慢，建议更换浏览器或更新显卡驱动。',
+  'Searching...':'搜索中…','January':'1月','February':'2月','March':'3月','April':'4月',
+  'May':'5月','June':'6月','July':'7月','August':'8月','September':'9月',
+  'October':'10月','November':'11月','December':'12月',
+  /* 底图选择器里的地图提供商 */
+  'Bing Maps Aerial':'必应航空影像','Bing Maps Aerial with Labels':'必应航空影像（带标注）',
+  'Bing Maps Road':'必应道路地图','Sentinel-2':'哨兵二号卫星影像',
+  'Blue Marble':'蓝色弹珠','Earth at Night':'地球之夜','Natural Earth II':'自然地球 II',
+  'ArcGIS World Imagery':'ArcGIS 世界影像','ArcGIS World Hillshade':'ArcGIS 山体阴影',
+  'Esri World Imagery':'Esri 世界影像','Esri World Ocean':'Esri 世界海洋',
+  'Esri National Geographic':'Esri 国家地理','Esri World Topo Map':'Esri 世界地形图',
+  'OpenStreetMap':'开放街道图','Carto':'Carto 街道图',
+  'Stadia x Stamen Watercolor':'水彩地图','Stadia Alidade Smooth':'Stadia 平滑底图',
+  'Mapbox Standard':'Mapbox 标准图','Google Maps Satellite':'谷歌地图卫星影像',
   'Google Maps Satellite with Labels':'谷歌地图卫星影像（带标注）',
-  'Google Maps Roadmap':'谷歌地图道路图',
-  'Google Maps Contour':'谷歌地图等高线图',
-  'Azure Maps Aerial':'Azure 地图航空影像',
-  'Azure Maps Roads':'Azure 地图道路图',
-  'Imagery from Google Maps':'谷歌地图提供的影像',
-  'Imagery with place labels from Google Maps':'谷歌地图提供的带地名标注影像',
-  'Labeled roads and other features on a base landscape from Google Maps':'谷歌地图提供的道路标注与地物底图',
-  'Hillshade mapping, contour lines, natural features (roadmap features hidden) from Google Maps':'谷歌地图提供的山体阴影、等高线与自然要素（隐藏道路图要素）',
-  'Imagery from Azure Maps':'Azure 地图提供的影像',
-  'Labeled roads and other features on a base landscape from Azure Maps':'Azure 地图提供的道路标注与地物底图',
-  'Blue Marble Next Generation July, 2004 imagery from NASA.':'NASA 提供的 2004 年 7 月「蓝色弹珠」新一代影像。',
-  'Play Reverse':'倒放',
-  'Play Forward':'正放',
-  'Today (real-time)':'今天（实时）',
-  'Current time not in range':'当前时间不在范围内',
-  'Exit full screen':'退出全屏',
-  'Full screen':'全屏',
-  'Searching...':'搜索中…',
-  'Perspective Projection':'透视投影',
-  'Orthographic Projection':'正交投影',
-  'This application appears to be performing poorly on your system.  Please try using a different web browser or updating your video drivers.':'当前设备上运行缓慢，建议更换浏览器或更新显卡驱动。',
-  'Enter VR mode':'进入 VR 模式',
-  'Exit VR mode':'退出 VR 模式',
-  'VR mode is unavailable':'当前不支持 VR 模式'
+  'Google Maps Road':'谷歌地图道路图','Google Maps Terrain':'谷歌地图等高线图',
+  'Azure Maps Aerial':'Azure 地图航空影像','Azure Maps Road':'Azure 地图道路图',
+  'Cesium ion':'推荐（Cesium ion）','WGS84 Ellipsoid':'WGS84 椭球',
+  'Cesium World Terrain':'Cesium 世界地形','Other':'其他',
+  /* 1.132 底图选择器里的真实原名（带复数 / 空格 / 小写） */
+  'Bing Maps Roads':'必应道路地图','Open Street Map':'开放街道图',
+  'Stadia x Stamen Toner':'Stadia 墨线地图','Stadia Alidade Smooth Dark':'Stadia 平滑底图（暗色）',
+  'Earth at night':'地球之夜','Esri World Ocean':'Esri 世界海洋',
+  'ArcGIS World Hillshade':'ArcGIS 山体阴影'
 };
-var ZH_KEYS=Object.keys(ZH).sort(function(a,b){return b.length-a.length;});
-var ZH_VALUES={}; Object.keys(ZH).forEach(function(k){ ZH_VALUES[ZH[k]]=1; });
-function zhReplace(t,k,v){
-  var out='',i=0,idx;
-  while((idx=t.indexOf(k,i))>=0){
-    var before=idx>0?t.charAt(idx-1):'', after=idx+k.length<t.length?t.charAt(idx+k.length):'';
-    var bad=(/[A-Za-z]/.test(before)&&/[A-Za-z]/.test(k.charAt(0)))||
-            (/[A-Za-z]/.test(after)&&/[A-Za-z]/.test(k.charAt(k.length-1)));
-    out+=t.slice(i,idx)+(bad?k:v);
-    i=idx+k.length;
-  }
-  return out+t.slice(i);
-}
 function zhStr(s){
-  if(!s) return s;
-  /* 库里部分名称夹了不换行空格 / 软连字符，先归一化再匹配 */
-  var t=String(s).replace(/\u00A0/g,' ').replace(/\u00AD/g,''), trim=t.trim();
-  if(ZH[trim]) return t.replace(trim,ZH[trim]);
-  /* 已经是译文时直接返回，否则译文里保留的品牌名会被再次替换，
-     出现「由 推荐（Cesium ion） 提供」这类叠字 */
-  if(ZH_VALUES[trim]) return t;
-  var out=t;
-  ZH_KEYS.forEach(function(k){ if(out.indexOf(k)>=0) out=zhReplace(out,k,ZH[k]); });
-  return out;
-}
-function zhAttrs(el){
-  if(!el||el.nodeType!==1||/^(SCRIPT|STYLE)$/.test(el.nodeName)) return;
-  ['title','placeholder','aria-label'].forEach(function(a){
-    if(el.hasAttribute&&el.hasAttribute(a)){
-      var v=el.getAttribute(a),n=zhStr(v);
-      if(n!==v) el.setAttribute(a,n);
-    }
+  s=String(s).replace(/[\u00a0\u00ad\u200b]/g,' ').replace(/\s+/g,' ');
+  if(ZH_MAP[s]) return ZH_MAP[s];
+  var out=s;
+  Object.keys(ZH_MAP).forEach(function(k){
+    out=out.split(k).join(ZH_MAP[k]);
   });
+  return out;
 }
 function zhNode(root){
   if(!root) return;
-  var host=document.getElementById('cesiumContainer');
-  function inside(n){ return host&&(n===host||host.contains(n)); }
-  if(root.nodeType===3){
-    if(!inside(root.parentNode)||/^(SCRIPT|STYLE)$/.test(root.parentNode.nodeName)) return;
-    var v=root.nodeValue,n=zhStr(v); if(n!==v) root.nodeValue=n; return;
+  function walk(n){
+    if(n.nodeType===3){ var v=n.nodeValue,x=zhStr(v); if(x!==v) n.nodeValue=x; return; }
+    if(n.nodeType!==1) return;
+    ['title','placeholder','aria-label'].forEach(function(a){
+      var v=n.getAttribute&&n.getAttribute(a); if(v){var x=zhStr(v); if(x!==v) n.setAttribute(a,x);} });
+    for(var i=0;i<n.childNodes.length;i++) walk(n.childNodes[i]);
   }
-  if(root.nodeType!==1) return;
-  if(root===document.body) root=host;
-  if(!root||!inside(root)) return;
-  zhAttrs(root);
-  var all=root.querySelectorAll?root.querySelectorAll('*'):[];
-  for(var i=0;i<all.length;i++) zhAttrs(all[i]);
-  try{
-    var w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,function(tx){
-      return (/^(SCRIPT|STYLE)$/.test(tx.parentNode.nodeName))?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT;
-    },false), n, arr=[];
-    while((n=w.nextNode())) arr.push(n);
-    arr.forEach(function(t){ var a=t.nodeValue,b=zhStr(a); if(b!==a) t.nodeValue=b; });
-  }catch(e){}
+  walk(root);
 }
-/* 底图下拉里的名称由数据模型绑定，改数据源才不会被回写成英文 */
+/* 底图下拉里的名称绑在数据模型上，弹出时才渲染 → 直接改 ViewModel 才不会被回写成英文 */
 function zhProviders(){
   try{
     var bp=viewer&&viewer.baseLayerPicker;
@@ -265,11 +184,12 @@ function zhProviders(){
           var v=p[k];
           if(typeof v==='function'){ try{ v(zhStr(v())); }catch(e){} }
           else if(typeof v==='string'){ try{ p[k]=zhStr(v); }catch(e){} }
-          /* 只读 getter 由下划线字段驱动时，直接改字段 */
           var u='_'+k;
           if(typeof p[u]==='string'){ try{ p[u]=zhStr(p[u]); }catch(e){} }
         });
       });
+    try{ log('底图选择器 : '+toArr(vm.imageryProviderViewModels).length+
+      ' 个影像提供商 / '+toArr(vm.terrainProviderViewModels).length+' 个地形项（名称已汉化）'); }catch(e){}
   }catch(e){ log('底图名称汉化未生效：'+e.message); }
 }
 function initZh(){
@@ -289,344 +209,452 @@ function initZh(){
       attributeFilter:['title','placeholder','aria-label']});
   }catch(e){ log('界面汉化未生效：'+e.message); }
 }
-
-
-
-/* ================================================================
-   2.5 硬件档位探测
-   ---------------------------------------------------------------
-   骁龙低端芯片（Adreno 6 系入门款，如 610 / 612 / 619 / 620）跑不动
-   社区体积云 raymarch + 30MB 预计算大气表 + TAA + AgX：着色器编译
-   超时或显存不足会直接触发 Cesium 的「渲染出错，已停止渲染」。
-   低档不删社区增强代码，只是不挂载，画面退回官方稳定管线。
-   ================================================================ */
-var HW=null;
-function detectHardware(){
-  var r={lowEnd:false, gpu:'未知', why:''};
-  try{
-    var cv=document.createElement('canvas'),g=cv.getContext('webgl2')||cv.getContext('webgl');
-    if(!g){ r.lowEnd=true; r.why='无 WebGL'; return r; }
-    var d=g.getExtension('WEBGL_debug_renderer_info');
-    if(d) r.gpu=String(g.getParameter(d.UNMASKED_RENDERER_WEBGL)||'未知');
-    var u=r.gpu;
-    /* 低端 Adreno / Mali / PowerVR，按型号数字粗略分档 */
-    var am=/Adreno.*?\(TM\)?\s*(\d{3})/i.exec(u)||/Adreno.*?(\d{3})/i.exec(u);
-    if(am){ var n=parseInt(am[1],10);
-      if(n<640){ r.lowEnd=true; r.why='Adreno '+n+'（入门级）'; } }
-    if(/Mali-(T?4\d\d|G3\d|G5[0-2])/i.test(u)){ r.lowEnd=true; r.why='Mali 入门级'; }
-    if(/PowerVR.*GE8|PowerVR.*Rogue.*GE/i.test(u)){ r.lowEnd=true; r.why='PowerVR 入门级'; }
-    /* 能力兜底：纹理单元少、最大纹理小、只有 WebGL1 */
-    if(g.getParameter(g.MAX_TEXTURE_IMAGE_UNITS)<12){ r.lowEnd=true; r.why='纹理单元不足'; }
-    if(g.getParameter(g.MAX_TEXTURE_SIZE)<8192){ r.lowEnd=true; r.why='最大纹理偏小'; }
-    if(!cv.getContext('webgl2')){ r.lowEnd=true; r.why='仅 WebGL1'; }
-  }catch(e){ r.lowEnd=true; r.why='探测异常'; }
-  return r;
-}
-
-/* ================================================================
-   3. 启动：原生控件全开，画面全部由 Cesium 渲染
-   ---------------------------------------------------------------
-   三条踩过的坑写在这里，改代码时别再踩回去：
-   a) 禁用 skyBox / skyAtmosphere 必须赋 undefined，赋 false 会让
-      Cesium 渲染循环调 false.update() 直接崩。
-   b) 不能开 globe.enableLighting：Cesium 球面光照没有环境光项，
-      夜半球纯黑；2D 平面不做球面光照，于是表现为「平面有、圆球没」。
-      昼夜与曝光改由社区 Bruneton 大气增强接管。
-   c) 不传 terrain 选项：ion 端点被挡时 provider 会一直为空，
-      整颗地球不渲染。改为椭球立即出图 + readyEvent 异步升级。
-   d) 影像层完全交给 Viewer 默认的 baseLayerPicker / imageryLayers，
-      不要插入自定义 provider、程序化底图、瓦片自检或图层恢复逻辑 ——
-      那些会干扰原生图层管理，正是「越修越加载不了」的原因。
-   ================================================================ */
-function boot(){
-  Cesium.Ion.defaultAccessToken='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub25jZSI6Im9yZ25PZGxxcFJ6M2JjWHkiLCJqdGkiOiI1NzdlMzZmNC1lYThhLTQ2OTUtOTBjOC1hOTgxNjk2NmVhODkiLCJpZCI6NDk0ODkwLCJpc3MiOiJodHRwczovL2FwaS5jZXNpdW0uY29tIiwiYXVkIjoidW5kZWZpbmVkX2RlZmF1bHQiLCJpYXQiOjE3ODk0MzgwOTV9.byYgEIuGWd435amZ3eKqJe3IuHTktSxduRoMLYSdCFQ';
-
-  HW=detectHardware();
-  log('硬件档位 : '+(HW.lowEnd?'低端（'+HW.why+'）':'标准')+' / '+HW.gpu.slice(0,46));
-
-  /* 影像层完全交给 Cesium 原生管线，不插入任何自定义 provider 或图层管理 */
-  viewer=new Cesium.Viewer('cesiumContainer');
-  viewer.scene.globe.tileCacheSize=HW.lowEnd?120:300;
-  viewer.scene.globe.preloadAncestors=true;
-  viewer.scene.globe.baseColor=Cesium.Color.fromCssColorString('#16324f');
-  viewer.scene.globe.enableLighting=false;
-  viewer.shadows=false;
-  /* 低档减负：只动原生渲染参数，不碰 imageryLayers */
-  if(HW.lowEnd){
-    try{ viewer.resolutionScale=0.75; }catch(e){}
-    try{ viewer.scene.globe.maximumScreenSpaceError=4; }catch(e){}
-    log('渲染减负 : 分辨率 0.75 / 瓦片缓存 120 / 屏幕误差 4（低端 GPU 稳定档）');
-  }
-  log('渲染 : 纯 Cesium（原生控件 / 影像 / 地形 / 白模全部走官方管线，瓦片由原生 imageryLayers 自行管理）');
-
-  initZh();
-  /* 默认底图：原生 baseLayerPicker 的初始选中项（Cesium ion 资产 2 / 必应航空影像），
-     不指定 selectedImagery、不插自定义 provider */
-  try{ log('默认底图 : '+viewer.baseLayerPicker.viewModel.selectedImagery.name+
-    '（原生底图选择器默认项）'); }catch(e){}
-  initTerrain();
-  initBuildings();
-  initCommunityVisual();
-}
-
-/* 官方 World Terrain：可达就异步升级，不可达保持椭球，画面不空白 */
-function initTerrain(){
-  try{
-    var t=Cesium.Terrain.fromWorldTerrain();
-    t.readyEvent.addEventListener(function(p){
-      try{ viewer.terrainProvider=p; log('地形 : 官方 World Terrain 已加载（原生分级加载）'); }
-      catch(e){ log('地形 : 升级未生效（'+e.message+'）'); }
-    });
-    t.errorEvent.addEventListener(function(){ log('地形 : 官方资产不可达，保持椭球地形'); });
-    if(t.ready&&t.provider) viewer.terrainProvider=t.provider;
-  }catch(e){ log('地形 : 初始化失败，保持椭球地形（'+e.message+'）'); }
-}
-/* 官方 OSM 建筑白模，自带 LOD */
-function initBuildings(){
-  Cesium.createOsmBuildingsAsync().then(function(t){ builds=t;
-    viewer.scene.primitives.add(t); log('白模 : 官方 OSM 建筑已加载（自带分级加载）');
-  }).catch(function(){ log('白模 : 官方资产不可达'); });
-}
-
-/* ================================================================
-   4. 社区视觉增强（一等公民）
-   ---------------------------------------------------------------
-   cesium-clouds-atmosphere：Cesium 社区制作，把 three-geospatial 的
-   体积云 + Bruneton 预计算大气 + 空中透视移植成纯 Cesium 的
-   PostProcessStage 管线。附带 Beer Shadow Map 云影 / 丁达尔光束、
-   TAA 时域抗锯齿、镜头光晕；这里再补社区 demo 同款 AgX 色调映射。
-   太阳方向取自 Cesium 原生 uniformState.sunDirectionWC，曝光随
-   仿真时间在昼夜之间插值 —— 拖原生时间轴滑条就是日出日落联动。
-   全部是 Cesium 后处理阶段，不存在第二个渲染引擎或第二张画布。
-   ================================================================ */
-/* ================================================================
-   5. 社区后处理（@geoblocks/cesium-post-process 0.11.0）
-   ---------------------------------------------------------------
-   取其中 4 个纯显示色、单 pass、不读深度的 shader，用宿主 Cesium 的
-   PostProcessStage 构造 —— 不引入该库自带的 @cesium/engine@26.7.0
-   （3.4MB，会与页面 1.132 形成两套引擎并触发 renderState.lineWidth 报错）。
-   shader 出处：prod80 ReShade（MIT），经 geoblocks 移植为 Cesium 后处理。
-   ================================================================ */
-var POST_SHADERS={"infrared": "// Black and white infrared film: foliage, which reflects the near infrared, turns bright, the sky\n// and water dark. The gray is the lightness raised or lowered by a weight per hue. After prod80's\n// ReShade Black & White (MIT), its Infrared preset, https://github.com/prod80/prod80-ReShade-Repository\nprecision highp sampler2D;\nuniform sampler2D colorTexture;\n// 0 to 1\nuniform float strength;\nin vec2 v_textureCoordinates;\n\n// weights of the red, yellow, green, cyan, blue and magenta hues\nconst float RED = -1.35;\nconst float YELLOW = 2.35;\nconst float GREEN = 1.35;\nconst float CYAN = -1.35;\nconst float BLUE = -1.6;\nconst float MAGENTA = -1.07;\n// shape of the hue selections\nconst float CURVE = 1.5;\n\nfloat curve(float x, float k) {\n  float s = sign(x - 0.5);\n  float o = 0.5 * (1.0 + s);\n  return o - 0.5 * s * pow(max(2.0 * (o - s * x), 0.0), k);\n}\n\n// how much of the hue centered at center there is in hue\nfloat hueWeight(float hue, float center) {\n  return curve(max(1.0 - abs((hue - center) * 6.0), 0.0), CURVE);\n}\n\nvoid main() {\n  vec4 sceneColor = texture(colorTexture, v_textureCoordinates);\n  vec3 hsl = czm_RGBToHSL(clamp(sceneColor.rgb, 0.0, 1.0));\n  float h = hsl.x;\n  float weight = RED * (hueWeight(h, 0.0) + hueWeight(h, 1.0))\n    + YELLOW * hueWeight(h, 1.0 / 6.0)\n    + GREEN * hueWeight(h, 2.0 / 6.0)\n    + CYAN * hueWeight(h, 3.0 / 6.0)\n    + BLUE * hueWeight(h, 4.0 / 6.0)\n    + MAGENTA * hueWeight(h, 5.0 / 6.0);\n  float saturation = hsl.y * (1.0 - hsl.y) + hsl.y;\n  float gray = clamp(hsl.z + hsl.z * weight * saturation * (1.0 - hsl.z), 0.0, 1.0);\n  out_FragColor = vec4(mix(sceneColor.rgb, vec3(gray), strength), sceneColor.a);\n}\n", "colorIsolation": "// Color isolation: one hue keeps its color, the rest of the scene turns gray. After prod80's\n// ReShade Color Isolation (MIT), https://github.com/prod80/prod80-ReShade-Repository\nprecision highp sampler2D;\nuniform sampler2D colorTexture;\n// the hue kept and the half width of the selection, 0 to 1 for the whole circle\nuniform float hue;\nuniform float range;\n// 0 to 1\nuniform float strength;\nin vec2 v_textureCoordinates;\n\nvoid main() {\n  vec4 sceneColor = texture(colorTexture, v_textureCoordinates);\n  vec3 color = clamp(sceneColor.rgb, 0.0, 1.0);\n  float gray = czm_luminance(color);\n  float h = czm_RGBToHSL(color).x;\n  // a triangle around the hue, on the circle\n  float r = 1.0 / max(range, 1e-3);\n  float weight = max(1.0 - abs((h - hue) * r), 0.0)\n    + max(1.0 - abs((h + 1.0 - hue) * r), 0.0)\n    + max(1.0 - abs((h - 1.0 - hue) * r), 0.0);\n  float w = clamp(weight, 0.0, 1.0);\n  float keep = w * w * w * (w * (w * 6.0 - 15.0) + 10.0);\n  vec3 isolated = mix(vec3(gray), color, keep);\n  out_FragColor = vec4(mix(color, isolated, strength), sceneColor.a);\n}\n", "technicolor": "// Size of the visible frame of the given width over height, centered in the canvas, in texture\n// coordinates: bars above and below when the canvas is narrower than the ratio, on the sides when\n// it is wider; the whole canvas for a ratio of 0.\nvec2 frameSize(float aspectRatio) {\n  if (aspectRatio <= 0.0) {\n    return vec2(1.0);\n  }\n  float canvas = czm_viewport.z / czm_viewport.w;\n  return aspectRatio < canvas ? vec2(aspectRatio / canvas, 1.0) : vec2(1.0, canvas / aspectRatio);\n}\n\n// Three-strip Technicolor: the camera split the scene into red, green and blue records, each\n// printed with its complementary dye, the three dyes over each other. Each color gains its purity,\n// what it has over the other two, and loses some of theirs: grays stay, primaries deepen. After\n// prod80's ReShade Technicolor (MIT), https://github.com/prod80/prod80-ReShade-Repository\nprecision highp sampler2D;\nuniform sampler2D colorTexture;\n// 0 to 1\nuniform float strength;\n// width over height of the visible frame, 0 for the whole canvas\nuniform float aspectRatio;\nin vec2 v_textureCoordinates;\n\n// how much of the other colors' purity each color loses\nconst float COLOR_STRENGTH = 0.2;\n\nvoid main() {\n  vec2 inFrame = (v_textureCoordinates - 0.5) / frameSize(aspectRatio);\n  if (max(abs(inFrame.x), abs(inFrame.y)) > 0.5) {\n    out_FragColor = vec4(0.0, 0.0, 0.0, 1.0);\n    return;\n  }\n  vec4 sceneColor = texture(colorTexture, v_textureCoordinates);\n  vec3 color = sceneColor.rgb;\n  // red: r (1 - g) (1 - b), and so on\n  vec3 negative = 1.0 - color;\n  vec3 purity = color * negative.grg * negative.bbr;\n  vec3 taken = COLOR_STRENGTH * purity;\n  vec3 printed = color + purity - taken.yxy - taken.zzx;\n  out_FragColor = vec4(clamp(mix(color, printed, strength), 0.0, 1.0), sceneColor.a);\n}\n", "lensDistortion": "// The barrel distortion and dark corners of a wide-angle lens, like those of FPV cameras: straight\n// lines bend outward away from the middle. The corners stay in place and the middle is\n// magnified, so the picture keeps filling the screen.\nprecision highp sampler2D;\nuniform sampler2D colorTexture;\n// 0 to 1\nuniform float distortion;\nuniform float vignette;\nin vec2 v_textureCoordinates;\n\n// strongest distortion: the middle magnified by 1 + this, relative to the corners\nconst float MAX_DISTORTION = 0.5;\n\nvoid main() {\n  vec2 aspect = vec2(czm_viewport.z / czm_viewport.w, 1.0);\n  // from the middle, 1 at the corners\n  vec2 fromMiddle = (v_textureCoordinates - 0.5) * aspect / (0.5 * length(aspect));\n  float r2 = dot(fromMiddle, fromMiddle);\n  float k = distortion * MAX_DISTORTION;\n  vec2 uv = 0.5 + (v_textureCoordinates - 0.5) * (1.0 + k * r2) / (1.0 + k);\n  vec4 sceneColor = texture(colorTexture, uv);\n  float dark = 1.0 - vignette * smoothstep(0.3, 1.0, r2);\n  out_FragColor = vec4(sceneColor.rgb * dark, sceneColor.a);\n}\n"};
-
-var VISUAL_CFG={
-  enabled:true,
-  forceCommunity:false,   /* 换到高端设备想强制加载完整体积云管线，改成 true */
-  hideGui:false,          /* 启用社区库自带的 dat.gui 配置面板 */
-  lensFlare:true, lensBloom:0.05, lensGhost:1.1, lensHalo:0.2,
-  agx:true, agxExposure:10.0
-};
-var COMMUNITY_BASE='https://cdn.jsdelivr.net/gh/yuwoniu03/cesium-clouds-atmosphere@main';
-var communityPipeline=null, communityLens=null, communityAgx=null, communityOk=false;
-
-/* AgX 色调映射：与社区 demo 的管线末端一致 */
-function makeAgxStage(){
-  return {
-    name:'AgXToneMapping',
-    uniforms:{u_exposure:VISUAL_CFG.agxExposure},
-    fragmentShader:[
-      'uniform sampler2D colorTexture;','uniform float u_exposure;','in vec2 v_textureCoordinates;',
-      'const mat3 M1=mat3(vec3(0.627403895934699,0.069097289358232,0.016391438875150),',
-      ' vec3(0.329283038377884,0.919540189075459,0.088013308657226),',
-      ' vec3(0.043313065687417,0.011362521566309,0.895595252467624));',
-      'const mat3 M2=mat3(vec3(1.660051002331074,-0.124550290301414,-0.018150706354685),',
-      ' vec3(-0.587480138524133,1.132899897077961,-0.100578909194128),',
-      ' vec3(-0.072570863806942,-0.008349606776546,1.118729615548812));',
-      'const mat3 M3=mat3(vec3(0.856627153315983,0.137318645929070,0.111898212964095),',
-      ' vec3(0.095121240538159,0.761241990602591,0.076799418603190),',
-      ' vec3(0.048251606145858,0.101439036467562,0.811302368396859));',
-      'const mat3 M4=mat3(vec3(1.1271005818144368,-0.1413297634984383,-0.14132976349843826),',
-      ' vec3(-0.11060664309660323,1.157823702216272,-0.11060664309660294),',
-      ' vec3(-0.016493938717834573,-0.016493938717834895,1.2519364065950405));',
-      'const float AgxMinEv=-12.47393; const float AgxMaxEv=4.026069;',
-      'vec3 contrast(vec3 x){ vec3 x2=x*x,x4=x2*x2;',
-      ' return 15.5*x4*x2-40.14*x4*x+31.96*x4-6.868*x2*x+0.4298*x2+0.1191*x-0.00232; }',
-      'vec3 agx(vec3 c){ c*=u_exposure; c=M1*c; c=M3*c; c=max(c,1e-10); c=log2(c);',
-      ' c=(c-AgxMinEv)/(AgxMaxEv-AgxMinEv); c=clamp(c,0.0,1.0); c=contrast(c); c=M4*c;',
-      ' c=pow(max(c,vec3(0.0)),vec3(2.2)); return clamp(M2*c,0.0,1.0); }',
-      'vec3 srgb(vec3 c){ return mix(c*12.92,1.055*pow(c,vec3(1.0/2.4))-0.055,step(vec3(0.0031308),c)); }',
-      'void main(){ vec4 t=texture(colorTexture,v_textureCoordinates);',
-      ' vec3 c=srgb(agx(t.rgb));',
-      ' float n=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453);',
-      ' out_FragColor=vec4(c+(n-0.5)/255.0,t.a); }'
-    ].join('\n')
-  };
-}
-
-/* 先探 8KB 的 LUT：外网全挡时立刻降级，不空等约 30MB 的资源 */
-function probeCommunity(){
-  return new Promise(function(res){
-    var d=false, t=setTimeout(function(){ if(!d){ d=true; res(false); } },8000);
-    fetch(COMMUNITY_BASE+'/src/AtmosphereFromThreeGeospatial/assets/irradiance.bin')
-      .then(function(r){ if(!d){ d=true; clearTimeout(t); res(r.ok); } },
-        function(){ if(!d){ d=true; clearTimeout(t); res(false); } });
-  });
-}
-/* ---- @geoblocks 显示色后处理：用宿主 Cesium 的 PostProcessStage 构造 ---- */
-var POST_CFG={
-  technicolor:true,  technicolorStrength:1.0, technicolorAspect:0,
-  colorIsolation:false, isolationHue:0, isolationRange:60, isolationStrength:1,
-  infrared:false, infraredStrength:1,
-  lensDistortion:false, distortion:0.5, vignette:0.5
-};
-var POST_DEFS=[
-  {key:'technicolor',name:'GeoblocksTechnicolor',shader:'technicolor',
-   uniforms:function(){return {strength:function(){return POST_CFG.technicolorStrength;},
-     aspectRatio:function(){return POST_CFG.technicolorAspect;}};}},
-  {key:'colorIsolation',name:'GeoblocksColorIsolation',shader:'colorIsolation',
-   uniforms:function(){return {hue:function(){return POST_CFG.isolationHue/360;},
-     range:function(){return POST_CFG.isolationRange/360;},
-     strength:function(){return POST_CFG.isolationStrength;}};}},
-  {key:'infrared',name:'GeoblocksInfrared',shader:'infrared',
-   uniforms:function(){return {strength:function(){return POST_CFG.infraredStrength;}};}},
-  {key:'lensDistortion',name:'GeoblocksLensDistortion',shader:'lensDistortion',
-   uniforms:function(){return {distortion:function(){return POST_CFG.distortion;},
-     vignette:function(){return POST_CFG.vignette;}};}}
-];
-var postStages=[], postFolder=null;
-function syncPostStages(){
-  try{
-    var st=viewer.scene.postProcessStages, rebuild=false;
-    postStages.forEach(function(o){ if(!st.contains(o.stage)) rebuild=true; });
-    if(!rebuild&&st.length&&postStages.length&&st.get(st.length-1)!==postStages[postStages.length-1].stage) rebuild=true;
-    if(rebuild){
-      postStages.forEach(function(o){ if(st.contains(o.stage)) st.remove(o.stage); });
-      postStages.forEach(function(o){
-        o.stage=new Cesium.PostProcessStage({name:o.def.name,
-          fragmentShader:POST_SHADERS[o.def.shader],uniforms:o.def.uniforms()});
-        o.stage.enabled=!!POST_CFG[o.def.key];
-        st.add(o.stage);
-      });
-    }else postStages.forEach(function(o){ o.stage.enabled=!!POST_CFG[o.def.key]; });
-  }catch(e){ log('社区后处理（@geoblocks）: 阶段未生效（'+e.message+'）'); }
-}
-function buildPostFolder(g){
-  if(postFolder||!g) return;
-  try{
-    var f=g.addFolder('画面风格（社区后处理）'); postFolder=f;
-    function sync(){ syncPostStages(); try{ viewer.scene.requestRender(); }catch(e){} }
-    f.add(POST_CFG,'technicolor').name('三色染印').onChange(sync);
-    f.add(POST_CFG,'technicolorStrength',0,1,0.01).name('染印强度').onChange(sync);
-    f.add(POST_CFG,'colorIsolation').name('色彩隔离').onChange(sync);
-    f.add(POST_CFG,'isolationHue',0,360,1).name('保留色相').onChange(sync);
-    f.add(POST_CFG,'isolationRange',1,180,1).name('色相宽度').onChange(sync);
-    f.add(POST_CFG,'infrared').name('红外黑白').onChange(sync);
-    f.add(POST_CFG,'infraredStrength',0,1,0.01).name('红外强度').onChange(sync);
-    f.add(POST_CFG,'lensDistortion').name('镜头畸变').onChange(sync);
-    f.add(POST_CFG,'distortion',0,1,0.01).name('畸变强度').onChange(sync);
-    f.add(POST_CFG,'vignette',0,1,0.01).name('暗角强度').onChange(sync);
-    f.close();  /* 手机竖屏默认折叠，点标题展开，避免 10 行控件挡住画面 */
-    log('社区后处理（@geoblocks）: 配置面板已加入「画面风格」分组（默认折叠）');
-  }catch(e){ log('社区后处理（@geoblocks）: 面板未生效（'+e.message+'）'); }
-}
-function initPostEffects(){
-  try{
-    postStages=POST_DEFS.map(function(d){ return {def:d,stage:null}; });
-    syncPostStages();
-    var on=POST_DEFS.filter(function(d){return POST_CFG[d.key];}).length;
-    log('社区后处理（@geoblocks）: 4 个显示色阶段已挂载，默认开启 '+on+' 个');
-    var g=(communityLens&&communityLens._gui)||(communityPipeline&&communityPipeline._gui);
-    if(g) buildPostFolder(g);
-    else if(!VISUAL_CFG.hideGui) Promise.resolve(import('dat.gui')).then(function(d){
-      buildPostFolder(new d.GUI({name:'画面风格'}));
-    }).catch(function(e){ log('社区后处理（@geoblocks）: 面板未加载（'+e.message+'）'); });
-  }catch(e){ log('社区后处理（@geoblocks）: 初始化失败（'+e.message+'）'); }
-}
-
-/* 轻量档：只用社区库里独立的镜头光晕 / Bloom 阶段 + AgX，不拉 30MB 资源 */
-function initCommunityLite(){
-  probeCommunity().then(function(ok){
-    if(!ok){ log('视觉增强（社区）: 资源不可达，官方天空与底图照常'); return; }
-    return Promise.resolve(import(COMMUNITY_BASE+'/src/index.js')).then(function(mod){
-      log('视觉增强（社区）: 模块已加载，挂载轻量后处理阶段');
-      try{
-        communityLens=new mod.LensFlareBloomStage(viewer,{
-          bloomIntensity:VISUAL_CFG.lensBloom,
-          ghostIntensity:VISUAL_CFG.lensGhost,
-          haloIntensity:VISUAL_CFG.lensHalo});
-        communityLens.init();
-        if(!VISUAL_CFG.hideGui) communityLens.createGUI();
-      }catch(e){ log('视觉增强（社区）: 镜头光晕未生效（'+e.message+'）'); }
-      if(VISUAL_CFG.agx) try{
-        communityAgx=new Cesium.PostProcessStage(makeAgxStage());
-        viewer.scene.postProcessStages.add(communityAgx);
-      }catch(e){ log('视觉增强（社区）: 色调映射未生效（'+e.message+'）'); }
-      initPostEffects();
-      var n=viewer.scene.postProcessStages.length;
-      if(n){ communityOk=true;
-        log('视觉增强（社区）: 已就绪（'+n+' 个后处理阶段，含镜头光晕 / Bloom / AgX / 显示色风格）');
-        log('视觉增强（社区）: 太阳方向取原生 sunDirectionWC，拖时间轴即联动');
-        if(!VISUAL_CFG.hideGui) log('视觉增强（社区）: 配置面板已启用（镜头光晕 / Bloom 参数）');
-      }else log('视觉增强（社区）: 轻量阶段未挂载，官方天空与底图照常');
-    });
-  }).catch(function(e){
-    try{ var st=viewer.scene.postProcessStages;
-      while(st.length) st.remove(st.get(0)); }catch(e2){}
-    log('视觉增强（社区）: 轻量档已降级（'+e.message+'），官方天空与底图照常');
-  });
-}
-
-function initCommunityVisual(){
-  if(!VISUAL_CFG.enabled) return;
-  if(HW&&HW.lowEnd&&!VISUAL_CFG.forceCommunity){
-    /* 不跳过社区库本身：只跳过 30MB 预计算纹理 + 体积云 raymarch 的重型管线。
-       社区模块里独立的 LensFlareBloomStage 是单个 PostProcessStage，太阳方向直接
-       取 Cesium 原生 uniformState.sunDirectionWC，低端 GPU 也扛得住。 */
-    log('视觉增强（社区）: 检测到低端 GPU（'+HW.why+'），启用轻量档');
-    log('视觉增强（社区）: 跳过体积云 / Bruneton 大气（约 30MB 预计算纹理 + raymarch）');
-    initCommunityLite();
-    return;
-  }
-  probeCommunity().then(function(ok){
-    if(!ok){ log('视觉增强（社区）: 资源不可达，官方天空与底图照常'); return; }
-    log('视觉增强（社区）: 资源可达，加载体积云大气渲染增强（Cesium 社区制作）');
-    /* 不加硬超时：LUT/云纹理约 30MB，慢网络下让加载自然完成，
-       控制台分阶段报进度；半途挂上的阶段在失败时统一清理。 */
-    return Promise.resolve(import(COMMUNITY_BASE+'/src/index.js')).then(function(mod){
-      log('视觉增强（社区）: 模块已加载，初始化云 / 大气 / 空中透视管线');
-      return Promise.resolve(mod.createCloudAtmosphere(viewer,{
-        assets:{mode:'cdn',cdnBase:COMMUNITY_BASE}
-      })).then(function(p){ return {mod:mod,p:p}; });
-    }).then(function(o){
-      communityPipeline=o.p; communityOk=true;
-      /* 社区大气接管天空。必须 undefined，不能 false；官方星图在就绪前一直兜底 */
-      try{ viewer.scene.skyBox=undefined; }catch(e){}
-      if(VISUAL_CFG.hideGui&&communityPipeline._gui){
-        try{ communityPipeline._gui.destroy(); communityPipeline._gui=null; }catch(e){}
-      }else if(communityPipeline._gui){
-        log('视觉增强（社区）: 配置面板已启用（体积云管线调参）');
-      }
-      if(VISUAL_CFG.lensFlare) try{
-        communityLens=new o.mod.LensFlareBloomStage(viewer,{
-          bloomIntensity:VISUAL_CFG.lensBloom,
-          ghostIntensity:VISUAL_CFG.lensGhost,
-          haloIntensity:VISUAL_CFG.lensHalo});
-        communityLens.init();
-      }catch(e){ log('视觉增强（社区）: 镜头光晕未生效（'+e.message+'）'); }
-      if(VISUAL_CFG.agx) try{
-        communityAgx=new Cesium.PostProcessStage(makeAgxStage());
-        viewer.scene.postProcessStages.add(communityAgx);
-      }catch(e){ log('视觉增强（社区）: 色调映射未生效（'+e.message+'）'); }
-      initPostEffects();  /* 保证显示色阶段排在体积云/大气之后 */
-      log('视觉增强（社区）: 已就绪（体积云 / Bruneton 大气 / 空中透视 / 云影 / 镜头光晕 / AgX / 显示色风格）');
-      log('视觉增强（社区）: 拖原生时间轴即可看日出日落、晨昏散射与曝光联动');
-    });
-  }).catch(function(e){
-    if(!communityOk){
-      /* 资源没齐的后处理阶段会输出黑帧盖住地球，必须清掉 */
-      try{
-        var st=viewer.scene.postProcessStages;
-        while(st.length) st.remove(st.get(0));
-        viewer.scene.globe.depthTestAgainstTerrain=false;
-        log('视觉增强（社区）: 已清理未完成的后处理阶段');
-      }catch(e2){}
-    }
-    log('视觉增强（社区）: 已降级（'+e.message+'），官方天空与底图照常');
-  });
-}
-
 window.addEventListener('error',function(e){ log('错误: '+(e.message||'')); });
 loadCDN();
+</script>
+
+<script type="module">
+/* ================================================================
+   1. three.js —— 唯一出画面的渲染器
+   2. 阴影完全交给 three.js：CSM 级联阴影 + 高精度阴影贴图
+   ================================================================ */
+import * as THREE from 'three';
+import { CSM } from 'three/addons/csm/CSM.js';
+
+/* 阴影细节全部集中在这里，默认拉满 */
+var SHADOW_CFG={
+  cascades:4,              /* 级联数：近/中/远/极远四级 */
+  shadowMapSize:4096,      /* 每级阴影贴图边长 */
+  mode:'practical',        /* 实用分割（近处级联更密） */
+  shadowBias:-0.00002,
+  normalBias:0.02,         /* 消除阴影痤疮同时保留细节 */
+  lightNear:1,
+  lightFar:8000000,
+  lightMargin:400000,
+  fade:true,               /* 级联交界平滑过渡，不出现硬切线 */
+  shadowType:'PCFSoft',    /* PCFSoft | VSM */
+  vsmBlurSamples:16,
+  vsmRadius:4,
+  dynamicMaxFar:true,      /* 级联覆盖距离随相机高度自适应 */
+  maxFarScale:3.2,
+  lightIntensity:2.4,
+  ambientNight:0.18, ambientDay:0.34, sunNight:0.02, sunDay:2.4,
+  nightEmissive:0.52, dayEmissive:0.06  /* 夜面自发光补偿：不冲淡阴影又能看清底图 */
+};
+/* 手机端可用 ?sms=1024 或 ?cascades=2 降档，不动代码 */
+var qs=new URLSearchParams(location.search);
+if(qs.has('sms')) SHADOW_CFG.shadowMapSize=Number(qs.get('sms'));
+if(qs.has('cascades')) SHADOW_CFG.cascades=Number(qs.get('cascades'));
+/* 低端芯片兜底档：不写参数时按 GPU 档位自动收敛，避免 4×4096² 直接把显存打满 */
+if(!qs.has('sms')&&!qs.has('full')&&typeof HW!=='undefined'&&HW.lowEnd){
+  SHADOW_CFG.shadowMapSize=1024; SHADOW_CFG.cascades=2;
+  console.log('[三维地球] 阴影 : 检测到入门级 GPU，自动用稳定档 2 级 / 1024²（加 ?full=1 强制拉满）');
+}
+var NO_SHADOW=qs.has('noshadow');
+
+var CFG={
+  R:6378137,
+  sphereSeg:256, sphereRings:128,
+  pixelRatioCap:2,
+  starCount:2600,
+  glowColor:0x4aa8ff, twilightColor:0xff8b4a,
+  useOnlineTiles:true, tileLevel:3, tileSize:256
+};
+
+var gl=document.getElementById('gl');
+var renderer,scene,camera,earth,csm,glow,stars,sunSprite,moonSprite;
+var sunDir=new THREE.Vector3(1,0,0), tmp=new THREE.Vector3(), mat4=new THREE.Matrix4();
+var frame=0, lastMaxFar=0, ready=false;
+var tClock={h:0};
+
+function makeRenderer(){
+  renderer=new THREE.WebGLRenderer({canvas:gl,antialias:true,alpha:false,
+    logarithmicDepthBuffer:true,powerPreference:'high-performance'});
+  renderer.setPixelRatio(Math.min(devicePixelRatio||1,CFG.pixelRatioCap));
+  renderer.setSize(innerWidth,innerHeight,false);
+  renderer.outputColorSpace=THREE.SRGBColorSpace;
+  renderer.toneMapping=THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure=1.05;
+  renderer.shadowMap.enabled=true;
+  renderer.shadowMap.type=SHADOW_CFG.shadowType==='VSM'?THREE.VSMShadowMap:THREE.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate=true;
+  /* 阴影贴图不能超过 GPU 上限，否则 CSM 会静默建不出贴图 → 整颗球黑 */
+  var mx=renderer.capabilities.maxTextureSize||4096;
+  if(SHADOW_CFG.shadowMapSize>mx){
+    console.log('[三维地球] 阴影 : 贴图 '+SHADOW_CFG.shadowMapSize+' 超过 GPU 上限 '+mx+'，自动夹到 '+mx);
+    SHADOW_CFG.shadowMapSize=mx;
+  }
+  console.log('[三维地球] three.js : 唯一可见画布 '+innerWidth+'×'+innerHeight+
+    ' / '+(renderer.capabilities.isWebGL2?'WebGL2':'WebGL1')+
+    ' / 最大纹理 '+mx+' / 像素比 '+renderer.getPixelRatio());
+  console.log('[三维地球] 画布自检 : #gl 尺寸 '+gl.width+'×'+gl.height+
+    '，Cesium canvas 透明度 '+getComputedStyle(document.querySelector('#cesiumContainer canvas')).opacity);
+}
+function makeScene(){
+  scene=new THREE.Scene();
+  scene.background=new THREE.Color(0x02060d);
+  camera=new THREE.PerspectiveCamera(45,innerWidth/innerHeight,1,1e9);
+  camera.position.set(0,-2.2*CFG.R,0.8*CFG.R);
+  camera.up.set(0,0,1);
+  camera.lookAt(0,0,0);
+  camera.updateMatrixWorld();
+
+  /* 地球：高分段球面，接收并投射阴影 */
+  var geo=new THREE.SphereGeometry(CFG.R,CFG.sphereSeg,CFG.sphereRings);
+  var mat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:0.94,metalness:0.0,
+    emissive:0xffffff,emissiveIntensity:SHADOW_CFG.nightEmissive});
+  earth=new THREE.Mesh(geo,mat);
+  earth.castShadow=true; earth.receiveShadow=true;
+  scene.add(earth);
+  loadImagery(mat);
+
+  /* 大气 Fresnel 辉光壳 */
+  glow=new THREE.Mesh(new THREE.SphereGeometry(CFG.R*1.025,96,64),
+    new THREE.ShaderMaterial({transparent:true,side:THREE.BackSide,depthWrite:false,
+      uniforms:{uSun:{value:sunDir},uColor:{value:new THREE.Color(CFG.glowColor)},
+        uTwilight:{value:new THREE.Color(CFG.twilightColor)},uMix:{value:0}},
+      vertexShader:'varying vec3 vN; varying vec3 vP; void main(){ vN=normalize(normalMatrix*normal); vP=(modelViewMatrix*vec4(position,1.0)).xyz; gl_Position=projectionMatrix*vec4(vP,1.0);}',
+      fragmentShader:'uniform vec3 uSun; uniform vec3 uColor; uniform vec3 uTwilight; uniform float uMix; varying vec3 vN; varying vec3 vP;'+
+        'void main(){ float f=pow(clamp(1.0-abs(dot(normalize(vN),normalize(-vP))),0.0,1.0),3.0);'+
+        ' vec3 c=mix(uColor,uTwilight,uMix); gl_FragColor=vec4(c,f*(0.35+0.5*uMix)); }'}));
+  scene.add(glow);
+
+  /* 星空 */
+  var pos=new Float32Array(CFG.starCount*3);
+  for(var i=0;i<CFG.starCount;i++){
+    var v=new THREE.Vector3().randomDirection().multiplyScalar(CFG.R*60);
+    pos[i*3]=v.x;pos[i*3+1]=v.y;pos[i*3+2]=v.z;
+  }
+  var sg=new THREE.BufferGeometry(); sg.setAttribute('position',new THREE.BufferAttribute(pos,3));
+  stars=new THREE.Points(sg,new THREE.PointsMaterial({color:0xffffff,size:1.6,sizeAttenuation:false,
+    transparent:true,opacity:0.85,depthWrite:false}));
+  scene.add(stars);
+
+  /* 太阳与月亮（屏幕尺寸恒定的精灵） */
+  sunSprite=new THREE.Sprite(new THREE.SpriteMaterial({map:radial(256,'#fff6d8','#ffb46a'),
+    transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));
+  sunSprite.scale.setScalar(CFG.R*0.28); scene.add(sunSprite);
+  moonSprite=new THREE.Sprite(new THREE.SpriteMaterial({map:radial(256,'#eef4ff','#8fa4c4'),
+    transparent:true,depthWrite:false}));
+  moonSprite.scale.setScalar(CFG.R*0.16); scene.add(moonSprite);
+
+  /* 环境光（昼夜插值） */
+  scene.add(new THREE.AmbientLight(0xbcd6ff,SHADOW_CFG.ambientDay));
+
+  /* 演示用建筑群：让级联阴影的细节有真实投射体 */
+  addBuildings();
+}
+function radial(n,inner,outer){
+  var c=document.createElement('canvas');c.width=c.height=n;
+  var x=c.getContext('2d'),g=x.createRadialGradient(n/2,n/2,0,n/2,n/2,n/2);
+  g.addColorStop(0,inner);g.addColorStop(0.22,inner);g.addColorStop(0.45,outer);g.addColorStop(1,'rgba(0,0,0,0)');
+  x.fillStyle=g;x.fillRect(0,0,n,n);
+  var t=new THREE.CanvasTexture(c); t.colorSpace=THREE.SRGBColorSpace; return t;
+}
+function addBuildings(){
+  var cities=[[110.92,21.66],[116.40,39.90],[121.47,31.23],[-74.00,40.71],[-0.12,51.50]];
+  var grp=new THREE.Group();
+  var mat=new THREE.MeshStandardMaterial({color:0xc8d4e0,roughness:0.85});
+  cities.forEach(function(c,ci){
+    var lon=c[0]*Math.PI/180, lat=c[1]*Math.PI/180;
+    var base=new THREE.Vector3(Math.cos(lat)*Math.cos(lon),Math.cos(lat)*Math.sin(lon),Math.sin(lat));
+    var up=base.clone().normalize(), east=new THREE.Vector3(-Math.sin(lon),Math.cos(lon),0).normalize();
+    var north=new THREE.Vector3().crossVectors(up,east).normalize();
+    for(var i=0;i<36;i++){
+      var h=40000+Math.random()*300000, w=12000+Math.random()*26000;
+      var b=new THREE.Mesh(new THREE.BoxGeometry(w,w,h),mat);
+      var p=base.clone().multiplyScalar(CFG.R+h/2)
+        .add(east.clone().multiplyScalar((Math.random()-0.5)*260000))
+        .add(north.clone().multiplyScalar((Math.random()-0.5)*260000));
+      b.position.copy(p); b.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),up);
+      b.castShadow=true; b.receiveShadow=true; grp.add(b);
+    }
+  });
+  scene.add(grp);
+}
+
+/* ---- 影像：在线瓦片优先，失败退回程序化全球图（保证永不黑屏） ---- */
+function procedural(){
+  var w=2048,h=1024,c=document.createElement('canvas');c.width=w;c.height=h;
+  var x=c.getContext('2d'),g=x.createLinearGradient(0,0,0,h);
+  g.addColorStop(0,'#123a5c');g.addColorStop(0.5,'#1d5a7a');g.addColorStop(1,'#123a5c');
+  x.fillStyle=g;x.fillRect(0,0,w,h);
+  x.fillStyle='#2f6b4a';
+  var land=[[80,180,340,300],[250,560,300,250],[700,180,420,300],[1050,540,520,260],[1450,200,380,300],[560,700,260,220]];
+  land.forEach(function(r){x.beginPath();x.ellipse(r[0]+r[2]/2,r[1]+r[3]/2,r[2]/2,r[3]/2,0.3,0,7);x.fill();});
+  x.strokeStyle='rgba(160,220,255,.18)';x.lineWidth=1;
+  for(var i=1;i<12;i++){x.beginPath();x.moveTo(i*w/12,0);x.lineTo(i*w/12,h);x.stroke();}
+  for(var j=1;j<6;j++){x.beginPath();x.moveTo(0,j*h/6);x.lineTo(w,j*h/6);x.stroke();}
+  var t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return t;
+}
+/* 地图提供商 → 直连瓦片模板。键为汉化后的名称（另含英文原名兜底）。
+   ion 资产（必应 / Sentinel / 蓝色弹珠 / 地球之夜 / 谷歌 / Azure 等）没有直链，
+   必须先访问 api.cesium.com 签发端点，被网络挡时就保留现有底图，不黑屏。 */
+var TILE_SOURCES={
+  'ArcGIS 世界影像':'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  'Esri 世界影像':'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  'Esri 世界地形图':'https://services.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',
+  'ArcGIS 山体阴影':'https://services.arcgisonline.com/ArcGIS/rest/services/World_Hillshade/MapServer/tile/{z}/{y}/{x}',
+  'Esri 世界海洋':'https://services.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Base/MapServer/tile/{z}/{y}/{x}',
+  'Carto 街道图':'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
+  '开放街道图':'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  '自然地球 II':'https://unpkg.com/cesium@1.132.0/Build/Cesium/Assets/Textures/NaturalEarthII/{z}/{x}/{ty}.jpg'
+};
+var TILE_EN={
+  'ArcGIS World Imagery':'ArcGIS 世界影像','Esri World Imagery':'Esri 世界影像',
+  'Esri World Topo Map':'Esri 世界地形图','OpenStreetMap':'开放街道图',
+  'Natural Earth II':'自然地球 II','Carto':'Carto 街道图'
+};
+/* 网络墨卡托大图重采样成等距圆柱，直接贴 SphereGeometry 的默认 UV 才不错位 */
+function toEquirect(src,dim){
+  var cv=document.createElement('canvas');cv.width=dim;cv.height=dim/2;
+  var x=cv.getContext('2d');
+  var H=dim/2;
+  for(var y=0;y<H;y++){
+    var lat=(0.5-(y+0.5)/H)*Math.PI;
+    var my=(1-Math.log(Math.tan(lat)+1/Math.cos(lat))/Math.PI)/2*dim;
+    try{ x.drawImage(src,0,Math.max(0,Math.min(dim-1,my-0.5)),dim,1,0,y,dim,1); }catch(e){}
+  }
+  return cv;
+}
+var tileToken=0;
+function loadTiles(key,label){
+  var tpl=TILE_SOURCES[key];
+  if(!tpl){
+    console.log('[三维地球] 底图 : '+label+' 需 Cesium ion 资产端点，当前网络不可达，保留现有底图');
+    return;
+  }
+  var isTMS=key==='自然地球 II';
+  var L=isTMS?2:CFG.tileLevel,n=1<<L,dim=n*CFG.tileSize;
+  var cv=document.createElement('canvas');cv.width=dim;cv.height=dim;
+  var cx=cv.getContext('2d');
+  var token=++tileToken,loaded=0;
+  function url(z,x,y){
+    return tpl.replace('{z}',z).replace('{x}',x).replace('{y}',y)
+      .replace('{ty}',n-1-y);   /* TMS 的 y 从南往北 */
+  }
+  function one(z,x,y){
+    return new Promise(function(res){
+      var im=new Image();im.crossOrigin='anonymous';
+      var t=setTimeout(function(){res();},9000);
+      im.onload=function(){ if(token===tileToken){ try{cx.drawImage(im,x*CFG.tileSize,y*CFG.tileSize,CFG.tileSize,CFG.tileSize);loaded++;}catch(e){} } clearTimeout(t);res(); };
+      im.onerror=function(){clearTimeout(t);res();};
+      im.src=url(z,x,y);
+    });
+  }
+  var jobs=[];for(var y=0;y<n;y++)for(var x=0;x<n;x++)jobs.push(one(L,x,y));
+  Promise.all(jobs).then(function(){
+    if(token!==tileToken) return;   /* 期间又切换了底图，丢弃这次结果 */
+    if(loaded>jobs.length*0.2){
+      var pic=isTMS?cv:toEquirect(cv,dim);
+      var t=new THREE.CanvasTexture(pic);t.colorSpace=THREE.SRGBColorSpace;
+      earth.material.map=t;earth.material.emissiveMap=t;earth.material.needsUpdate=true;
+      console.log('[三维地球] 底图 : '+label+' 已加载（'+loaded+'/'+jobs.length+' 格，'+
+        pic.width+'×'+pic.height+' 纹理）');
+    }else console.log('[三维地球] 底图 : '+label+' 瓦片不可达，保留现有底图');
+  });
+}
+function loadImagery(mat){
+  mat.map=procedural(); mat.emissiveMap=mat.map; mat.needsUpdate=true;
+  if(!CFG.useOnlineTiles) return;
+  /* 初始沿用当前选中项；没有对应直连源时自动降级到 ArcGIS → Carto → 程序化 */
+  var name=currentImageryName();
+  if(TILE_SOURCES[name]) loadTiles(name,name);
+  else{
+    console.log('[三维地球] 底图 : 默认项（'+name+'）需 ion 端点，尝试可直连的在线瓦片');
+    loadTiles('ArcGIS 世界影像','ArcGIS 世界影像');
+  }
+}
+function currentImageryName(){
+  try{
+    var vm=window.viewer.baseLayerPicker.viewModel;
+    return (vm.selectedImagery&&vm.selectedImagery.name)||'';
+  }catch(e){ return ''; }
+}
+/* 原生「选择影像与地形」的选中项 → three.js 影像源 */
+function bindBaseLayerPicker(){
+  try{
+    var vm=window.viewer.baseLayerPicker.viewModel, last=currentImageryName();
+    console.log('[三维地球] 底图选择器 : 已联动，当前项「'+last+'」');
+    var ko=window.Cesium&&Cesium.knockout;
+    if(ko&&ko.getObservable){
+      var o=ko.getObservable(vm,'selectedImagery');
+      if(o&&o.subscribe){
+        o.subscribe(function(v){
+          var raw=v&&v.name||'', key=TILE_EN[raw]||raw;
+          console.log('[三维地球] 底图选择器 : 切换到「'+key+'」');
+          loadTiles(key,key);
+        });
+        return;
+      }
+    }
+    /* 老版本内核没有 knockout 接口时，用轻量轮询兜底 */
+    setInterval(function(){
+      var n=currentImageryName();
+      if(n&&n!==last){ last=n;
+        var key=TILE_EN[n]||n;
+        console.log('[三维地球] 底图选择器 : 切换到「'+key+'」');
+        loadTiles(key,key);
+      }
+    },600);
+  }catch(e){ console.log('[三维地球] 底图选择器 : 联动未生效（'+e.message+'）'); }
+}
+
+/* ---- 阴影：CSM 级联，细节拉满；建不起来时自动降级，绝不让地球黑屏 ---- */
+var fallbackSun=null;
+function shadowFallback(reason){
+  csm=null;
+  try{
+    renderer.shadowMap.enabled=false;
+    /* 清掉 CSM 可能已经加进场景的灯 */
+    var kill=[];scene.traverse(function(o){if(o.isDirectionalLight) kill.push(o);});
+    kill.forEach(function(l){ try{scene.remove(l);scene.remove(l.target);}catch(e){} });
+    fallbackSun=new THREE.DirectionalLight(0xffffff,1.6);
+    fallbackSun.position.copy(sunDir).multiplyScalar(CFG.R*10);
+    scene.add(fallbackSun);scene.add(fallbackSun.target);
+  }catch(e){}
+  console.log('[三维地球] 阴影 : 已降级为普通直射光（'+reason+'），地球照常显示');
+  console.log('[三维地球] 阴影 : 想重试高细节，地址加 ?full=1；想彻底关阴影，加 ?noshadow=1');
+}
+function makeCSM(){
+  try{
+  csm=new CSM({
+    camera:camera,parent:scene,
+    cascades:SHADOW_CFG.cascades,
+    maxFar:camera.position.length()*SHADOW_CFG.maxFarScale,
+    mode:SHADOW_CFG.mode,
+    shadowMapSize:SHADOW_CFG.shadowMapSize,
+    shadowBias:SHADOW_CFG.shadowBias,
+    lightDirection:sunDir.clone().negate(),
+    lightIntensity:SHADOW_CFG.lightIntensity,
+    lightNear:SHADOW_CFG.lightNear,
+    lightFar:SHADOW_CFG.lightFar,
+    lightMargin:SHADOW_CFG.lightMargin
+  });
+  csm.fade=SHADOW_CFG.fade;
+  csm.lights.forEach(function(l){
+    l.shadow.normalBias=SHADOW_CFG.normalBias;
+    l.shadow.radius=SHADOW_CFG.vsmRadius;
+    l.shadow.blurSamples=SHADOW_CFG.vsmBlurSamples;
+    l.shadow.camera.near=SHADOW_CFG.lightNear;
+    l.shadow.camera.far=SHADOW_CFG.lightFar;
+  });
+  csm.setupMaterial(earth.material);
+  scene.traverse(function(o){ if(o.isMesh&&o.material&&o.material.isMeshStandardMaterial&&o!==earth) csm.setupMaterial(o.material); });
+  console.log('[三维地球] 阴影（three.js）: CSM '+SHADOW_CFG.cascades+' 级 / '+
+    SHADOW_CFG.shadowMapSize+'² / '+SHADOW_CFG.shadowType+' / bias '+SHADOW_CFG.shadowBias+
+    ' / normalBias '+SHADOW_CFG.normalBias+' / fade '+SHADOW_CFG.fade);
+  console.log('[三维地球] 阴影（three.js）: 光源方向由 Cesium 时钟驱动，拖原生时间轴即联动');
+  }catch(e){ shadowFallback('CSM 初始化失败：'+e.message); }
+}
+
+/* ---- 从 Cesium 时钟与相机取输入（不借用它的任何画面） ---- */
+function syncFromCesium(){
+  if(!window.viewer) return;
+  var v=viewer, c=v.camera;
+  /* 相机 */
+  var p=c.positionWC,d=c.directionWC,u=c.upWC;
+  /* Cesium 在 2D/切换瞬间可能给出零向量或 NaN，直接搬会把 three 相机甩到看不见地球 */
+  if(!p||!isFinite(p.x)||!isFinite(p.y)||!isFinite(p.z)||Math.hypot(p.x,p.y,p.z)<CFG.R*0.5) return;
+  if(!d||!isFinite(d.x)||Math.hypot(d.x,d.y,d.z)<0.5) return;
+  camera.position.set(p.x,p.y,p.z);
+  camera.up.set(u&&isFinite(u.x)?u.x:0,u&&isFinite(u.y)?u.y:0,u&&isFinite(u.z)?u.z:1);
+  tmp.set(p.x+d.x,p.y+d.y,p.z+d.z);
+  camera.lookAt(tmp);
+  var f=c.frustum;
+  if(f&&f.fovy) camera.fov=THREE.MathUtils.radToDeg(f.fovy);
+  else if(f&&f.fov) camera.fov=THREE.MathUtils.radToDeg(f.fov);
+  camera.aspect=innerWidth/innerHeight;
+  camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+  /* 太阳方向：Cesium 按 clock.currentTime 算好的地固系方向 */
+  try{
+    var us=v.scene.context.uniformState, s=us.sunDirectionWC;
+    if(s) sunDir.set(s.x,s.y,s.z).normalize();
+  }catch(e){}
+  if(!isFinite(sunDir.x)) sunDir.set(1,0,0);
+}
+function updateLighting(){
+  /* 以相机所在地为参考算太阳高度角，做昼夜与晨昏插值 */
+  var up=camera.position.clone().normalize();
+  var h=THREE.MathUtils.clamp(sunDir.dot(up),-1,1);
+  var day=THREE.MathUtils.smoothstep(h,-0.12,0.22);
+  var tw=1-Math.abs(THREE.MathUtils.clamp(h/0.22,-1,1));
+  var sunPower=THREE.MathUtils.lerp(SHADOW_CFG.sunNight,SHADOW_CFG.sunDay,day);
+  if(csm){
+    csm.lightDirection.copy(sunDir).negate();
+    csm.lightIntensity=sunPower;
+    csm.lights.forEach(function(l){
+      l.intensity=csm.lightIntensity;
+      l.shadow.normalBias=SHADOW_CFG.normalBias;
+      l.shadow.bias=SHADOW_CFG.shadowBias;
+    });
+  }else if(fallbackSun){
+    fallbackSun.intensity=THREE.MathUtils.lerp(0.15,2.0,day);
+    fallbackSun.position.copy(sunDir).multiplyScalar(CFG.R*10);
+  }
+  var amb=scene.children.find(function(o){return o.isAmbientLight;});
+  if(amb) amb.intensity=THREE.MathUtils.lerp(SHADOW_CFG.ambientNight,SHADOW_CFG.ambientDay,day);
+  earth.material.emissiveIntensity=THREE.MathUtils.lerp(SHADOW_CFG.nightEmissive,SHADOW_CFG.dayEmissive,day);
+  glow.material.uniforms.uMix.value=tw;
+  renderer.toneMappingExposure=THREE.MathUtils.lerp(0.86,1.12,day);
+  /* 太阳 / 月亮精灵放在天球上，随太阳方向走 */
+  sunSprite.position.copy(sunDir).multiplyScalar(CFG.R*40);
+  sunSprite.material.opacity=THREE.MathUtils.smoothstep(h,-0.1,0.05);
+  moonSprite.position.copy(sunDir).negate().multiplyScalar(CFG.R*38);
+  moonSprite.material.opacity=THREE.MathUtils.lerp(0.9,0.25,day);
+  stars.material.opacity=THREE.MathUtils.lerp(0.9,0.06,day);
+  /* 级联覆盖距离随相机高度自适应，避免远景阴影精度被摊薄 */
+  if(csm&&SHADOW_CFG.dynamicMaxFar&&frame%30===0){
+    var mf=camera.position.length()*SHADOW_CFG.maxFarScale;
+    if(Math.abs(mf-lastMaxFar)/Math.max(lastMaxFar,1)>0.18){
+      lastMaxFar=mf; csm.maxFar=mf; csm.updateFrustums();
+    }
+  }
+  tClock.h=h;
+}
+function tick(){
+  requestAnimationFrame(tick);
+  if(!ready) return;
+  frame++;
+  try{
+    syncFromCesium();
+    updateLighting();
+    if(csm) csm.update();
+    renderer.render(scene,camera);
+    /* 首帧自检：把"黑屏"原因直接打出来，不再静默 */
+    if(frame===3){
+      var info=renderer.info.render;
+      console.log('[三维地球] 画布自检 : 绘制调用 '+info.calls+' / 三角面 '+info.triangles+
+        ' / 相机距地心 '+Math.round(camera.position.length())+' 米 / 地球半径 '+CFG.R+' 米');
+      if(info.calls===0){
+        console.log('[三维地球] 画布自检 : 绘制调用为 0，相机或着色器异常');
+        if(csm) shadowFallback('首帧未绘制任何物体');
+      }
+    }
+  }catch(e){
+    console.error('[三维地球] 渲染帧异常（第 '+frame+' 帧）：'+e.message);
+    if(csm&&frame<6) shadowFallback('渲染帧异常：'+e.message);
+    else if(!csm&&fallbackSun){ /* 降级后仍异常：至少保证基础渲染不被中断 */ }
+  }
+}
+addEventListener('resize',function(){
+  if(!renderer) return;
+  renderer.setSize(innerWidth,innerHeight,false);
+  camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
+});
+function start(){
+  try{ makeRenderer(); }
+  catch(e){ console.error('[三维地球] three.js 渲染器创建失败：'+e.message); return; }
+  try{ makeScene(); }
+  catch(e){ console.error('[三维地球] three.js 场景创建失败：'+e.message); return; }
+  if(NO_SHADOW) shadowFallback('URL 指定 ?noshadow=1');
+  else try{ makeCSM(); }catch(e){ shadowFallback('启动异常：'+e.message); }
+  try{ bindBaseLayerPicker(); }catch(e){ console.log('[三维地球] 底图选择器联动跳过：'+e.message); }
+  ready=true;   /* 无论阴影有没有降级，画面循环都要跑起来 */
+  console.log('[三维地球] 画面 : three.js 单层输出，无画布叠合、无第二套深度缓冲');
+  tick();
+}
+if(window.viewer) start(); else addEventListener('cesium-ready',start,{once:true});
 </script>
 </body>
 </html>
