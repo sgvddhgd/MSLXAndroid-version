@@ -14,8 +14,9 @@
 </script>
 <style>
   html,body,#cesiumContainer{width:100%;height:100%;margin:0;padding:0;overflow:hidden;background:#000}
-  /* 社区库自带的调参面板：与「只留原生控件」冲突，隐藏 */
-  .dg.ac,.dg.main{display:none!important}
+  /* 社区库自带的 dat.gui 调参面板：启用，稍下移避开原生工具栏 */
+  .dg.ac{top:44px!important;right:8px!important;z-index:130!important}
+  .dg.main{font-family:"Microsoft YaHei","PingFang SC",sans-serif;max-height:70vh;overflow-y:auto}
 </style>
 </head>
 <body>
@@ -359,6 +360,10 @@ function boot(){
   log('渲染 : 纯 Cesium（原生控件 / 影像 / 地形 / 白模全部走官方管线，瓦片由原生 imageryLayers 自行管理）');
 
   initZh();
+  /* 默认底图：原生 baseLayerPicker 的初始选中项（Cesium ion 资产 2 / 必应航空影像），
+     不指定 selectedImagery、不插自定义 provider */
+  try{ log('默认底图 : '+viewer.baseLayerPicker.viewModel.selectedImagery.name+
+    '（原生底图选择器默认项）'); }catch(e){}
   initTerrain();
   initBuildings();
   initCommunityVisual();
@@ -394,10 +399,20 @@ function initBuildings(){
    仿真时间在昼夜之间插值 —— 拖原生时间轴滑条就是日出日落联动。
    全部是 Cesium 后处理阶段，不存在第二个渲染引擎或第二张画布。
    ================================================================ */
+/* ================================================================
+   5. 社区后处理（@geoblocks/cesium-post-process 0.11.0）
+   ---------------------------------------------------------------
+   取其中 4 个纯显示色、单 pass、不读深度的 shader，用宿主 Cesium 的
+   PostProcessStage 构造 —— 不引入该库自带的 @cesium/engine@26.7.0
+   （3.4MB，会与页面 1.132 形成两套引擎并触发 renderState.lineWidth 报错）。
+   shader 出处：prod80 ReShade（MIT），经 geoblocks 移植为 Cesium 后处理。
+   ================================================================ */
+var POST_SHADERS={"infrared": "// Black and white infrared film: foliage, which reflects the near infrared, turns bright, the sky\n// and water dark. The gray is the lightness raised or lowered by a weight per hue. After prod80's\n// ReShade Black & White (MIT), its Infrared preset, https://github.com/prod80/prod80-ReShade-Repository\nprecision highp sampler2D;\nuniform sampler2D colorTexture;\n// 0 to 1\nuniform float strength;\nin vec2 v_textureCoordinates;\n\n// weights of the red, yellow, green, cyan, blue and magenta hues\nconst float RED = -1.35;\nconst float YELLOW = 2.35;\nconst float GREEN = 1.35;\nconst float CYAN = -1.35;\nconst float BLUE = -1.6;\nconst float MAGENTA = -1.07;\n// shape of the hue selections\nconst float CURVE = 1.5;\n\nfloat curve(float x, float k) {\n  float s = sign(x - 0.5);\n  float o = 0.5 * (1.0 + s);\n  return o - 0.5 * s * pow(max(2.0 * (o - s * x), 0.0), k);\n}\n\n// how much of the hue centered at center there is in hue\nfloat hueWeight(float hue, float center) {\n  return curve(max(1.0 - abs((hue - center) * 6.0), 0.0), CURVE);\n}\n\nvoid main() {\n  vec4 sceneColor = texture(colorTexture, v_textureCoordinates);\n  vec3 hsl = czm_RGBToHSL(clamp(sceneColor.rgb, 0.0, 1.0));\n  float h = hsl.x;\n  float weight = RED * (hueWeight(h, 0.0) + hueWeight(h, 1.0))\n    + YELLOW * hueWeight(h, 1.0 / 6.0)\n    + GREEN * hueWeight(h, 2.0 / 6.0)\n    + CYAN * hueWeight(h, 3.0 / 6.0)\n    + BLUE * hueWeight(h, 4.0 / 6.0)\n    + MAGENTA * hueWeight(h, 5.0 / 6.0);\n  float saturation = hsl.y * (1.0 - hsl.y) + hsl.y;\n  float gray = clamp(hsl.z + hsl.z * weight * saturation * (1.0 - hsl.z), 0.0, 1.0);\n  out_FragColor = vec4(mix(sceneColor.rgb, vec3(gray), strength), sceneColor.a);\n}\n", "colorIsolation": "// Color isolation: one hue keeps its color, the rest of the scene turns gray. After prod80's\n// ReShade Color Isolation (MIT), https://github.com/prod80/prod80-ReShade-Repository\nprecision highp sampler2D;\nuniform sampler2D colorTexture;\n// the hue kept and the half width of the selection, 0 to 1 for the whole circle\nuniform float hue;\nuniform float range;\n// 0 to 1\nuniform float strength;\nin vec2 v_textureCoordinates;\n\nvoid main() {\n  vec4 sceneColor = texture(colorTexture, v_textureCoordinates);\n  vec3 color = clamp(sceneColor.rgb, 0.0, 1.0);\n  float gray = czm_luminance(color);\n  float h = czm_RGBToHSL(color).x;\n  // a triangle around the hue, on the circle\n  float r = 1.0 / max(range, 1e-3);\n  float weight = max(1.0 - abs((h - hue) * r), 0.0)\n    + max(1.0 - abs((h + 1.0 - hue) * r), 0.0)\n    + max(1.0 - abs((h - 1.0 - hue) * r), 0.0);\n  float w = clamp(weight, 0.0, 1.0);\n  float keep = w * w * w * (w * (w * 6.0 - 15.0) + 10.0);\n  vec3 isolated = mix(vec3(gray), color, keep);\n  out_FragColor = vec4(mix(color, isolated, strength), sceneColor.a);\n}\n", "technicolor": "// Size of the visible frame of the given width over height, centered in the canvas, in texture\n// coordinates: bars above and below when the canvas is narrower than the ratio, on the sides when\n// it is wider; the whole canvas for a ratio of 0.\nvec2 frameSize(float aspectRatio) {\n  if (aspectRatio <= 0.0) {\n    return vec2(1.0);\n  }\n  float canvas = czm_viewport.z / czm_viewport.w;\n  return aspectRatio < canvas ? vec2(aspectRatio / canvas, 1.0) : vec2(1.0, canvas / aspectRatio);\n}\n\n// Three-strip Technicolor: the camera split the scene into red, green and blue records, each\n// printed with its complementary dye, the three dyes over each other. Each color gains its purity,\n// what it has over the other two, and loses some of theirs: grays stay, primaries deepen. After\n// prod80's ReShade Technicolor (MIT), https://github.com/prod80/prod80-ReShade-Repository\nprecision highp sampler2D;\nuniform sampler2D colorTexture;\n// 0 to 1\nuniform float strength;\n// width over height of the visible frame, 0 for the whole canvas\nuniform float aspectRatio;\nin vec2 v_textureCoordinates;\n\n// how much of the other colors' purity each color loses\nconst float COLOR_STRENGTH = 0.2;\n\nvoid main() {\n  vec2 inFrame = (v_textureCoordinates - 0.5) / frameSize(aspectRatio);\n  if (max(abs(inFrame.x), abs(inFrame.y)) > 0.5) {\n    out_FragColor = vec4(0.0, 0.0, 0.0, 1.0);\n    return;\n  }\n  vec4 sceneColor = texture(colorTexture, v_textureCoordinates);\n  vec3 color = sceneColor.rgb;\n  // red: r (1 - g) (1 - b), and so on\n  vec3 negative = 1.0 - color;\n  vec3 purity = color * negative.grg * negative.bbr;\n  vec3 taken = COLOR_STRENGTH * purity;\n  vec3 printed = color + purity - taken.yxy - taken.zzx;\n  out_FragColor = vec4(clamp(mix(color, printed, strength), 0.0, 1.0), sceneColor.a);\n}\n", "lensDistortion": "// The barrel distortion and dark corners of a wide-angle lens, like those of FPV cameras: straight\n// lines bend outward away from the middle. The corners stay in place and the middle is\n// magnified, so the picture keeps filling the screen.\nprecision highp sampler2D;\nuniform sampler2D colorTexture;\n// 0 to 1\nuniform float distortion;\nuniform float vignette;\nin vec2 v_textureCoordinates;\n\n// strongest distortion: the middle magnified by 1 + this, relative to the corners\nconst float MAX_DISTORTION = 0.5;\n\nvoid main() {\n  vec2 aspect = vec2(czm_viewport.z / czm_viewport.w, 1.0);\n  // from the middle, 1 at the corners\n  vec2 fromMiddle = (v_textureCoordinates - 0.5) * aspect / (0.5 * length(aspect));\n  float r2 = dot(fromMiddle, fromMiddle);\n  float k = distortion * MAX_DISTORTION;\n  vec2 uv = 0.5 + (v_textureCoordinates - 0.5) * (1.0 + k * r2) / (1.0 + k);\n  vec4 sceneColor = texture(colorTexture, uv);\n  float dark = 1.0 - vignette * smoothstep(0.3, 1.0, r2);\n  out_FragColor = vec4(sceneColor.rgb * dark, sceneColor.a);\n}\n"};
+
 var VISUAL_CFG={
   enabled:true,
-  forceCommunity:false,   /* 换到高端设备想强制加载社区增强，改成 true */
-  hideGui:true,
+  forceCommunity:false,   /* 换到高端设备想强制加载完整体积云管线，改成 true */
+  hideGui:false,          /* 启用社区库自带的 dat.gui 配置面板 */
   lensFlare:true, lensBloom:0.05, lensGhost:1.1, lensHalo:0.2,
   agx:true, agxExposure:10.0
 };
@@ -447,6 +462,77 @@ function probeCommunity(){
         function(){ if(!d){ d=true; clearTimeout(t); res(false); } });
   });
 }
+/* ---- @geoblocks 显示色后处理：用宿主 Cesium 的 PostProcessStage 构造 ---- */
+var POST_CFG={
+  technicolor:true,  technicolorStrength:1.0, technicolorAspect:0,
+  colorIsolation:false, isolationHue:0, isolationRange:60, isolationStrength:1,
+  infrared:false, infraredStrength:1,
+  lensDistortion:false, distortion:0.5, vignette:0.5
+};
+var POST_DEFS=[
+  {key:'technicolor',name:'GeoblocksTechnicolor',shader:'technicolor',
+   uniforms:function(){return {strength:function(){return POST_CFG.technicolorStrength;},
+     aspectRatio:function(){return POST_CFG.technicolorAspect;}};}},
+  {key:'colorIsolation',name:'GeoblocksColorIsolation',shader:'colorIsolation',
+   uniforms:function(){return {hue:function(){return POST_CFG.isolationHue/360;},
+     range:function(){return POST_CFG.isolationRange/360;},
+     strength:function(){return POST_CFG.isolationStrength;}};}},
+  {key:'infrared',name:'GeoblocksInfrared',shader:'infrared',
+   uniforms:function(){return {strength:function(){return POST_CFG.infraredStrength;}};}},
+  {key:'lensDistortion',name:'GeoblocksLensDistortion',shader:'lensDistortion',
+   uniforms:function(){return {distortion:function(){return POST_CFG.distortion;},
+     vignette:function(){return POST_CFG.vignette;}};}}
+];
+var postStages=[], postFolder=null;
+function syncPostStages(){
+  try{
+    var st=viewer.scene.postProcessStages, rebuild=false;
+    postStages.forEach(function(o){ if(!st.contains(o.stage)) rebuild=true; });
+    if(!rebuild&&st.length&&postStages.length&&st.get(st.length-1)!==postStages[postStages.length-1].stage) rebuild=true;
+    if(rebuild){
+      postStages.forEach(function(o){ if(st.contains(o.stage)) st.remove(o.stage); });
+      postStages.forEach(function(o){
+        o.stage=new Cesium.PostProcessStage({name:o.def.name,
+          fragmentShader:POST_SHADERS[o.def.shader],uniforms:o.def.uniforms()});
+        o.stage.enabled=!!POST_CFG[o.def.key];
+        st.add(o.stage);
+      });
+    }else postStages.forEach(function(o){ o.stage.enabled=!!POST_CFG[o.def.key]; });
+  }catch(e){ log('社区后处理（@geoblocks）: 阶段未生效（'+e.message+'）'); }
+}
+function buildPostFolder(g){
+  if(postFolder||!g) return;
+  try{
+    var f=g.addFolder('画面风格（社区后处理）'); postFolder=f;
+    function sync(){ syncPostStages(); try{ viewer.scene.requestRender(); }catch(e){} }
+    f.add(POST_CFG,'technicolor').name('三色染印').onChange(sync);
+    f.add(POST_CFG,'technicolorStrength',0,1,0.01).name('染印强度').onChange(sync);
+    f.add(POST_CFG,'colorIsolation').name('色彩隔离').onChange(sync);
+    f.add(POST_CFG,'isolationHue',0,360,1).name('保留色相').onChange(sync);
+    f.add(POST_CFG,'isolationRange',1,180,1).name('色相宽度').onChange(sync);
+    f.add(POST_CFG,'infrared').name('红外黑白').onChange(sync);
+    f.add(POST_CFG,'infraredStrength',0,1,0.01).name('红外强度').onChange(sync);
+    f.add(POST_CFG,'lensDistortion').name('镜头畸变').onChange(sync);
+    f.add(POST_CFG,'distortion',0,1,0.01).name('畸变强度').onChange(sync);
+    f.add(POST_CFG,'vignette',0,1,0.01).name('暗角强度').onChange(sync);
+    f.close();  /* 手机竖屏默认折叠，点标题展开，避免 10 行控件挡住画面 */
+    log('社区后处理（@geoblocks）: 配置面板已加入「画面风格」分组（默认折叠）');
+  }catch(e){ log('社区后处理（@geoblocks）: 面板未生效（'+e.message+'）'); }
+}
+function initPostEffects(){
+  try{
+    postStages=POST_DEFS.map(function(d){ return {def:d,stage:null}; });
+    syncPostStages();
+    var on=POST_DEFS.filter(function(d){return POST_CFG[d.key];}).length;
+    log('社区后处理（@geoblocks）: 4 个显示色阶段已挂载，默认开启 '+on+' 个');
+    var g=(communityLens&&communityLens._gui)||(communityPipeline&&communityPipeline._gui);
+    if(g) buildPostFolder(g);
+    else if(!VISUAL_CFG.hideGui) Promise.resolve(import('dat.gui')).then(function(d){
+      buildPostFolder(new d.GUI({name:'画面风格'}));
+    }).catch(function(e){ log('社区后处理（@geoblocks）: 面板未加载（'+e.message+'）'); });
+  }catch(e){ log('社区后处理（@geoblocks）: 初始化失败（'+e.message+'）'); }
+}
+
 /* 轻量档：只用社区库里独立的镜头光晕 / Bloom 阶段 + AgX，不拉 30MB 资源 */
 function initCommunityLite(){
   probeCommunity().then(function(ok){
@@ -459,15 +545,18 @@ function initCommunityLite(){
           ghostIntensity:VISUAL_CFG.lensGhost,
           haloIntensity:VISUAL_CFG.lensHalo});
         communityLens.init();
+        if(!VISUAL_CFG.hideGui) communityLens.createGUI();
       }catch(e){ log('视觉增强（社区）: 镜头光晕未生效（'+e.message+'）'); }
       if(VISUAL_CFG.agx) try{
         communityAgx=new Cesium.PostProcessStage(makeAgxStage());
         viewer.scene.postProcessStages.add(communityAgx);
       }catch(e){ log('视觉增强（社区）: 色调映射未生效（'+e.message+'）'); }
+      initPostEffects();
       var n=viewer.scene.postProcessStages.length;
       if(n){ communityOk=true;
-        log('视觉增强（社区）: 已就绪（'+n+' 个社区后处理阶段：镜头光晕 / Bloom / AgX）');
+        log('视觉增强（社区）: 已就绪（'+n+' 个后处理阶段，含镜头光晕 / Bloom / AgX / 显示色风格）');
         log('视觉增强（社区）: 太阳方向取原生 sunDirectionWC，拖时间轴即联动');
+        if(!VISUAL_CFG.hideGui) log('视觉增强（社区）: 配置面板已启用（镜头光晕 / Bloom 参数）');
       }else log('视觉增强（社区）: 轻量阶段未挂载，官方天空与底图照常');
     });
   }).catch(function(e){
@@ -504,6 +593,8 @@ function initCommunityVisual(){
       try{ viewer.scene.skyBox=undefined; }catch(e){}
       if(VISUAL_CFG.hideGui&&communityPipeline._gui){
         try{ communityPipeline._gui.destroy(); communityPipeline._gui=null; }catch(e){}
+      }else if(communityPipeline._gui){
+        log('视觉增强（社区）: 配置面板已启用（体积云管线调参）');
       }
       if(VISUAL_CFG.lensFlare) try{
         communityLens=new o.mod.LensFlareBloomStage(viewer,{
@@ -516,9 +607,9 @@ function initCommunityVisual(){
         communityAgx=new Cesium.PostProcessStage(makeAgxStage());
         viewer.scene.postProcessStages.add(communityAgx);
       }catch(e){ log('视觉增强（社区）: 色调映射未生效（'+e.message+'）'); }
-      log('视觉增强（社区）: 已就绪（体积云 / Bruneton 大气 / 空中透视 / 云影 / 镜头光晕 / AgX）');
+      initPostEffects();  /* 保证显示色阶段排在体积云/大气之后 */
+      log('视觉增强（社区）: 已就绪（体积云 / Bruneton 大气 / 空中透视 / 云影 / 镜头光晕 / AgX / 显示色风格）');
       log('视觉增强（社区）: 拖原生时间轴即可看日出日落、晨昏散射与曝光联动');
-      log('视觉增强（社区）: 调参面板已隐藏，只留原生控件');
     });
   }).catch(function(e){
     if(!communityOk){
