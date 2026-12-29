@@ -30,9 +30,11 @@
       太阳圆盘 / 空中透视 / 昼夜曝光），在线 import 社区真实 ESM 模块，
       预置 _gui 跳过其自带 dat.gui 面板，一次 init 固定单阶段，
       不做方案切换 / remove / add 重建，本页不写任何 fragmentShader。
-   2) 影像完全交还 Cesium 官方底图选择器（默认 15 项视图模型），
-      不写瓦片 URL、不设 level0、不 remap creationCommand，
-      切片/投影/偏移全部由 Cesium 自己处理，瓦片不再偏位。
+   2) 影像 = 官方底图选择器 15 项原始视图模型 + 在线社区地图库的
+      谷歌瓦片视图模型（@cesium-china/cesium-map 的 GoogleImageryProvider，
+      crs:'WGS84' 自带 GCJ02 坐标校正）。不写瓦片 URL、不设 level0、
+      不 remap 官方 creationCommand，切片/投影/偏移由社区库和 Cesium 处理。
+      默认选社区谷歌影像，不依赖 ion；社区库加载失败则退回 Natural Earth II。
       不叠 three.js 渲染、不叠第二套引擎。
    ================================================================ */
 function log(s){ console.log('[三维地球] '+s); }
@@ -126,12 +128,51 @@ async function initCommunityAtmosphere(){
   }
 }
 
-/* ---------- 5. 影像源：完全交还 Cesium 官方底图选择器 ----------
-   不传任何 imageryProviderViewModels / selectedImageryProviderViewModel，
-   由 Viewer 内部调用 createDefaultImageryProviderViewModels() 生成官方
-   15 项视图模型，影像 provider 的 tilingScheme、切片方案、投影与偏移
-   全部由 Cesium 自己处理。本页不写瓦片 URL、不设 level0、不 remap
-   creationCommand —— 这段自定义代码就是瓦片偏位的来源，已整段删除。 */
+/* ---------- 5. 影像源：官方选择器 + 在线社区谷歌瓦片 ----------
+   社区库 @cesium-china/cesium-map 的 CDN 脚本运行时在线加载，它把
+   GoogleImageryProvider 挂到 Cesium 命名空间；库内自带 5 档 lyrs URL 表
+   与 GCJ02/WGS84 坐标校正 TilingScheme（crs:'WGS84' 时启用）。
+   本页不写瓦片 URL、不设 level0、不 remap 官方 creationCommand ——
+   那段自定义代码是瓦片偏位的来源，已整段删除且不再加回。
+   只把社区 Provider 包成一个额外的 ProviderViewModel 追加到官方
+   15 项之后并设为默认；影像层增删切换仍由官方 BaseLayerPicker 自己完成。
+   社区库不可达时如实记录日志，默认退回官方 Natural Earth II，不黑屏。 */
+var COMMUNITY_MAP_URL='https://cdn.jsdelivr.net/npm/@cesium-china/cesium-map/dist/cesium.map.min.js';
+function googleProvider(){
+  return window.Cesium.GoogleImageryProvider||window.GoogleImageryProvider;
+}
+function loadCommunityMap(cb){
+  var done=false;
+  function finish(ok){
+    if(done)return;done=true;
+    log(ok?'社区地图库已在线加载（GoogleImageryProvider 可用）':
+      '社区地图库在线加载失败，默认退回官方 Natural Earth II');
+    cb(ok);
+  }
+  var s=document.createElement('script');
+  s.src=COMMUNITY_MAP_URL;
+  s.onload=function(){finish(!!googleProvider());};
+  s.onerror=function(){finish(false);};
+  document.head.appendChild(s);
+  setTimeout(function(){finish(!!googleProvider());},10000);  // 不阻塞出图
+}
+function communityGoogleVM(officialVMs){
+  var G=googleProvider();
+  if(!G)return null;
+  var gm=/[?&]gstyle=(img_cva|img|elec|ter|cva)(?:[&#]|$)/.exec(location.search);
+  var style=gm?gm[1]:'img';
+  return new Cesium.ProviderViewModel({
+    name:'谷歌影像（社区）',
+    iconUrl:officialVMs[0].iconUrl,
+    tooltip:'@cesium-china/cesium-map 在线社区谷歌瓦片 · '+style,
+    category:'影像',
+    creationFunction:function(){
+      var p=new G({style:style,crs:'WGS84'});
+      log('社区谷歌瓦片 : style='+style+' crs=WGS84');
+      return p;
+    }
+  });
+}
 
 /* ---------- 6. 汉化 ---------- */
 var viewer=null;
@@ -201,8 +242,24 @@ function applyQuality(q){
   log('画质档 : '+FX.q+'（渲染倍率 '+set.res+' / 屏幕误差 '+set.sse+'）');
 }
 function initCesium(){
+  /* 先在线加载社区地图库（GoogleImageryProvider），完成后再建 Viewer */
+  loadCommunityMap(function(){buildViewer();});
+}
+function buildViewer(){
   try{
+    /* 官方原始 15 项视图模型原样传入，追加 1 项社区谷歌瓦片视图模型并设为默认。
+       Cesium 1.132 官方列表首项「必应航空影像」走 ion asset 2，ion 不可达时
+       异步 provider 永远 pending，globe 四叉树瓦片不渲染 → 整颗地球不显示。 */
+    var officialVMs=Cesium.createDefaultImageryProviderViewModels();
+    var defaultVM=null;
+    for(var vi=0;vi<officialVMs.length;vi++){
+      if(/Natural Earth/i.test(officialVMs[vi].name)){defaultVM=officialVMs[vi];break;}
+    }
+    var gvm=communityGoogleVM(officialVMs);
+    var allVMs=gvm?officialVMs.concat([gvm]):officialVMs;
     viewer=new Cesium.Viewer('cesiumContainer',{
+      imageryProviderViewModels:allVMs,
+      selectedImageryProviderViewModel:gvm||defaultVM||officialVMs[0],
       geocoder:true,animation:true,timeline:true,navigationHelpButton:true,
       baseLayerPicker:true,sceneModePicker:true,fullscreenButton:true,homeButton:true,
       shouldAnimate:true});
