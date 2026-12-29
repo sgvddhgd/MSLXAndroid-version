@@ -3,71 +3,95 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>三维地球 · 社区 Atmosphere（在线加载）</title>
-<link rel="stylesheet" href="https://unpkg.com/cesium@1.132.0/Build/Cesium/Widgets/widgets.css">
-<!-- 社区 AtmospherePostProcess.js 以 bare specifier 引入 dat.gui，在线 importmap 映射 -->
+<title>三维地球 · Cesium 组件 + three.js 画面（地球大小对齐）</title>
 <script type="importmap">
-{
-  "imports": {
-    "dat.gui": "https://cdn.jsdelivr.net/npm/dat.gui@0.7.9/build/dat.gui.module.js"
-  }
-}
+{ "imports": { "dat.gui": "https://cdn.jsdelivr.net/npm/dat.gui@0.7.9/build/dat.gui.module.js" } }
 </script>
 <style>
   html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#05080d;
     font-family:"Microsoft YaHei","PingFang SC",sans-serif}
-  #cesiumContainer{position:absolute;inset:0}
+  /* three.js 输出全部像素；Cesium 画布透明，只留官方组件 */
+  #gl{position:absolute;inset:0;z-index:0}
+  #gl canvas{display:block;width:100%;height:100%;pointer-events:none}
+  #cesiumContainer{position:absolute;inset:0;z-index:1;background:transparent}
 </style>
 </head>
 <body>
+<div id="gl"></div>
 <div id="cesiumContainer"></div>
 
 <script>
 /* ================================================================
-   单渲染管线：Cesium 原生画面 + 在线社区 Atmosphere（唯一光影）
+   地球大小对齐那版（原口径恢复）
    ---------------------------------------------------------------
-   1) 光影只挂社区 AtmospherePostProcess（Bruneton 预计算大气：天空 /
-      太阳圆盘 / 空中透视 / 昼夜曝光），在线 import 社区真实 ESM 模块，
-      预置 _gui 跳过其自带 dat.gui 面板，一次 init 固定单阶段，
-      不做方案切换 / remove / add 重建，本页不写任何 fragmentShader。
-   2) 影像 = 官方底图选择器 15 项原始视图模型 + 在线社区地图库的
-      谷歌瓦片视图模型（@cesium-china/cesium-map 的 GoogleImageryProvider，
-      crs:'WGS84' 自带 GCJ02 坐标校正）。不写瓦片 URL、不设 level0、
-      不 remap 官方 creationCommand，切片/投影/偏移由社区库和 Cesium 处理。
-      默认选社区谷歌影像，不依赖 ion；社区库加载失败则退回 Natural Earth II。
-      不叠 three.js 渲染、不叠第二套引擎。
+   Cesium 只留组件：官方控件、汉化、时钟、相机、底图选择器；画布透明。
+   three.js 输出全部像素：地球、瓦片贴图、星空、光照、阴影。
+   每帧从 viewer.camera.frustum 读 fovy / aspectRatio 同步给 three.js 相机
+   （2D / 正交视图无 fovy 就跳过），相机位置与朝向同步，半径 6378137
+   （WGS84 赤道半径同值）—— 地球大小与 Cesium 完全一致。
+   ?ces=0~1 可临时把 Cesium 画布调出来对比大小，不影响结构。
    ================================================================ */
+
+/* ---------- 0. 基础工具 ---------- */
 function log(s){ console.log('[三维地球] '+s); }
+function showNotice(msg){
+  var n=document.getElementById('notice');
+  if(!n){
+    n=document.createElement('div');n.id='notice';
+    n.style.cssText='position:absolute;left:50%;top:12px;transform:translateX(-50%);'
+      +'z-index:99;max-width:86%;padding:8px 14px;border-radius:6px;'
+      +'background:rgba(10,20,32,.86);color:#dce9f7;'
+      +'font:13px/1.5 "Microsoft YaHei","PingFang SC",sans-serif;'
+      +'box-shadow:0 2px 12px rgba(0,0,0,.45);pointer-events:none;text-align:center';
+    document.body.appendChild(n);
+  }
+  n.textContent=msg;
+}
 addEventListener('unhandledrejection',function(e){
   if(e&&e.preventDefault)e.preventDefault();
   var r=e&&e.reason;
   log('外部资源请求被拒（不影响画面）：'+(r&&r.message||'服务不可达'));
 });
 
-/* ---------- 1. Cesium 库多 CDN 回退 ---------- */
+/* ---------- 1. 常量 ---------- */
+var CESIUM_LOCAL='./cesium/Build/Cesium/Cesium.js';
 var CESIUM_CDN=[
   'https://unpkg.com/cesium@1.132.0/Build/Cesium/Cesium.js',
   'https://registry.npmmirror.com/cesium/1.132.0/files/Build/Cesium/Cesium.js',
   'https://cesium.com/downloads/cesiumjs/releases/1.141/Build/Cesium/Cesium.js'];
-function loadSeq(list,ok,done){
-  var i=0;
-  function next(){
-    if(i>=list.length){done();return;}
-    var url=list[i++],s=document.createElement('script');
-    window.CESIUM_BASE_URL=url.replace(/Cesium\.js$/,'');
-    s.src=url;
-    s.onload=function(){ok(url);done();};
-    s.onerror=function(){log('CDN 不可达：'+url);next();};
-    document.head.appendChild(s);
-  }
-  next();
-}
-var cesiumOk=false;
-loadSeq(CESIUM_CDN,function(u){
-  log('Cesium 已加载：'+u);cesiumOk=true;initCesium();
-},function(){if(!cesiumOk)log('等待三维库加载…（12 秒兜底在末尾统一判定）');});
+var THREE_LOCAL='./three/build/three.module.js';
+var THREE_CDN=[
+  'https://unpkg.com/three@0.160.0/build/three.module.js',
+  'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js'];
+var COMMUNITY_MAP_CDN=[
+  'https://cdn.jsdelivr.net/npm/@cesium-china/cesium-map/dist/cesium.map.min.js',
+  'https://unpkg.com/@cesium-china/cesium-map@1.0.0/dist/cesium.map.min.js'];
+/* 社区谷歌瓦片节点与 @cesium-china/cesium-map 内 URL 表一致，lyrs 五档 */
+var GM_STYLE={img:'s',elec:'m',cva:'h',ter:'t@131,r',img_cva:'y'};
+var TILE_URL='https://gac-geo.googlecnapps.cn/maps/vt?lyrs={lyrs}&x={x}&y={y}&z={z}';
+var FALLBACK_TEX=[
+  'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/textures/planets/earth_atmos_2048.jpg',
+  'https://raw.githubusercontent.com/mrdoob/three.js/r160/examples/textures/planets/earth_atmos_2048.jpg',
+  'https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg'];
+/* WGS84 赤道半径（米），与 Cesium 完全一致 */
+var R=6378137;
+/* 画质档：只切 three.js 的渲染倍率 / 球体分段 / 阴影贴图 / 星点数 */
+var QUALITY={
+  low :{pr:0.5,lon:48, lat:32, stars:1600,shadow:512},
+  mid :{pr:0.75,lon:72, lat:48, stars:2400,shadow:1024},
+  high:{pr:1.0,lon:112,lat:72, stars:3400,shadow:2048}};
+var CFG={q:'high',gstyle:'img',ces:0,tiles:'google'};
+(function(){
+  var q=/[?&]q=(low|mid|high)/.exec(location.search); if(q)CFG.q=q[1];
+  var g=/[?&]gstyle=(img_cva|img|elec|ter|cva)(?:[&#]|$)/.exec(location.search); if(g)CFG.gstyle=g[1];
+  var c=/[?&]ces=(0(?:\.\d+)?|1(?:\.0+)?)/.exec(location.search); if(c)CFG.ces=parseFloat(c[1]);
+  if(/[?&]tiles=off/.test(location.search))CFG.tiles='off';
+})();
+var SET=QUALITY[CFG.q];
+var THREE=null,viewer=null;
+var STATE={renderer:null,scene:null,camera:null,group:null,earth:null,
+  texture:null,texSrc:'',tiles:0,booted:false};
 
-/* ---------- 2. 本地地名（搜索按钮不依赖 ion 端点） ---------- */
 var PLACES=[
   ['北京',116.40,39.90],['上海',121.47,31.23],['广州',113.26,23.13],['深圳',114.06,22.54],
   ['茂名',110.92,21.66],['香港',114.17,22.32],['成都',104.07,30.67],['杭州',120.15,30.27],
@@ -90,92 +114,12 @@ function findPlace(q){
   }
   return null;
 }
-
-/* ---------- 3. 渲染画质参数（仅数值，无面板、无 shader） ---------- */
-var QUALITY={low:{res:0.5,sse:4},mid:{res:0.75,sse:3},high:{res:1,sse:2}};
-var FX={q:/[?&]q=(low|mid|high)/.exec(location.search)?RegExp.$1:'high'};
-
-/* ---------- 4. 在线社区 Atmosphere（唯一光影，装回大气） ----------
-   AtmospherePostProcess.js 为社区真实 ESM 模块，在线 import 后 init()：
-   模块自行 add 一个 PostProcessStage，shader 由其内联 bundle 提供，
-   只需把 .bin LUT 目录指向社区 CDN。init 不阻塞原生画面出图。 */
-var ATMO_BASE='https://cdn.jsdelivr.net/gh/yuwoniu03/cesium-clouds-atmosphere@main/src/AtmosphereFromThreeGeospatial/';
-var ATMO_URL=ATMO_BASE+'AtmospherePostProcess.js';
-var FXCHAIN={atmo:null,stage:null,loaded:false};
-async function initCommunityAtmosphere(){
-  if(/[?&]novis=1/.test(location.search)){
-    log('光影 : ?novis=1，不加载社区大气');return;
-  }
-  try{
-    var mod=await import(ATMO_URL);
-    var AtmospherePostProcess=mod.AtmospherePostProcess||(mod.default&&mod.default.AtmospherePostProcess);
-    if(!AtmospherePostProcess)throw new Error('模块无 AtmospherePostProcess 导出');
-    log('光影 : 社区 AtmospherePostProcess 模块已在线加载');
-
-    var atmo=new AtmospherePostProcess(viewer,{
-      assetsBaseUrl:ATMO_BASE+'assets/',
-      shaderBaseUrl:ATMO_BASE+'Shaders/'
-    });
-    atmo._gui={};                 // 跳过社区自带 dat.gui 面板（面板已撤）
-    FXCHAIN.atmo=atmo;
-    await atmo.init();            // 一次 init，永不重建
-    FXCHAIN.stage=atmo.stage;
-    FXCHAIN.loaded=true;
-    log('光影 : 社区 Atmosphere 就绪（Bruneton 大气），链长 '+
-      viewer.scene.postProcessStages.length);
-  }catch(e){
-    log('光影 : 社区 Atmosphere 加载失败：'+e.message+'（保持原生画面）');
-  }
+/* ECEF 方向：与 Cesium.Cartesian3.fromDegrees 同源，X=0°经线赤道, Y=90°E, Z=北极 */
+function dir(lon,lat){
+  var p=lat*Math.PI/180,l=lon*Math.PI/180,cp=Math.cos(p);
+  return new THREE.Vector3(cp*Math.cos(l),cp*Math.sin(l),Math.sin(p));
 }
 
-/* ---------- 5. 影像源：官方选择器 + 在线社区谷歌瓦片 ----------
-   社区库 @cesium-china/cesium-map 的 CDN 脚本运行时在线加载，它把
-   GoogleImageryProvider 挂到 Cesium 命名空间；库内自带 5 档 lyrs URL 表
-   与 GCJ02/WGS84 坐标校正 TilingScheme（crs:'WGS84' 时启用）。
-   本页不写瓦片 URL、不设 level0、不 remap 官方 creationCommand ——
-   那段自定义代码是瓦片偏位的来源，已整段删除且不再加回。
-   只把社区 Provider 包成一个额外的 ProviderViewModel 追加到官方
-   15 项之后并设为默认；影像层增删切换仍由官方 BaseLayerPicker 自己完成。
-   社区库不可达时如实记录日志，默认退回官方 Natural Earth II，不黑屏。 */
-var COMMUNITY_MAP_URL='https://cdn.jsdelivr.net/npm/@cesium-china/cesium-map/dist/cesium.map.min.js';
-function googleProvider(){
-  return window.Cesium.GoogleImageryProvider||window.GoogleImageryProvider;
-}
-function loadCommunityMap(cb){
-  var done=false;
-  function finish(ok){
-    if(done)return;done=true;
-    log(ok?'社区地图库已在线加载（GoogleImageryProvider 可用）':
-      '社区地图库在线加载失败，默认退回官方 Natural Earth II');
-    cb(ok);
-  }
-  var s=document.createElement('script');
-  s.src=COMMUNITY_MAP_URL;
-  s.onload=function(){finish(!!googleProvider());};
-  s.onerror=function(){finish(false);};
-  document.head.appendChild(s);
-  setTimeout(function(){finish(!!googleProvider());},10000);  // 不阻塞出图
-}
-function communityGoogleVM(officialVMs){
-  var G=googleProvider();
-  if(!G)return null;
-  var gm=/[?&]gstyle=(img_cva|img|elec|ter|cva)(?:[&#]|$)/.exec(location.search);
-  var style=gm?gm[1]:'img';
-  return new Cesium.ProviderViewModel({
-    name:'谷歌影像（社区）',
-    iconUrl:officialVMs[0].iconUrl,
-    tooltip:'@cesium-china/cesium-map 在线社区谷歌瓦片 · '+style,
-    category:'影像',
-    creationFunction:function(){
-      var p=new G({style:style,crs:'WGS84'});
-      log('社区谷歌瓦片 : style='+style+' crs=WGS84');
-      return p;
-    }
-  });
-}
-
-/* ---------- 6. 汉化 ---------- */
-var viewer=null;
 var ZH={'Enter an address or landmark...':'请输入地址或地标…','Enter an address or landmark':'请输入地址或地标…',
   'Search':'搜索','Searching...':'搜索中…','Imagery':'影像','Terrain':'地形','Other':'其他',
   '2D':'二维','3D':'三维','Columbus View':'哥伦布视图','Home':'回到初始视角',
@@ -234,36 +178,131 @@ function zhInit(){
   }catch(e){}
 }
 
-/* ---------- 7. 主初始化：单渲染管线 ---------- */
-function applyQuality(q){
-  FX.q=(QUALITY[q]?q:'low');
-  var set=QUALITY[FX.q];
-  try{viewer.resolutionScale=set.res;viewer.scene.globe.maximumScreenSpaceError=set.sse;}catch(e){}
-  log('画质档 : '+FX.q+'（渲染倍率 '+set.res+' / 屏幕误差 '+set.sse+'）');
+/* ---------- 2. 带超时的脚本 / 模块 / 图片加载 ---------- */
+function loadScript(url,ms){
+  return new Promise(function(resolve,reject){
+    var s=document.createElement('script'),settled=false;
+    var timer=setTimeout(function(){if(settled)return;settled=true;s.src='';reject(new Error('加载超时'));},ms||9000);
+    s.src=url;
+    s.onload=function(){if(settled)return;settled=true;clearTimeout(timer);resolve(url);};
+    s.onerror=function(){if(settled)return;settled=true;clearTimeout(timer);reject(new Error('不可达'));};
+    document.head.appendChild(s);
+  });
 }
-function initCesium(){
-  /* 先在线加载社区地图库（GoogleImageryProvider），完成后再建 Viewer */
-  loadCommunityMap(function(){buildViewer();});
+function loadModule(url,ms){
+  return new Promise(function(resolve,reject){
+    var settled=false;
+    var timer=setTimeout(function(){if(settled)return;settled=true;reject(new Error('加载超时'));},ms||9000);
+    import(url).then(function(m){
+      if(settled)return;settled=true;clearTimeout(timer);resolve(m);
+    })['catch'](function(e){if(settled)return;settled=true;clearTimeout(timer);reject(e);});
+  });
 }
-function buildViewer(){
-  try{
-    /* 官方原始 15 项视图模型原样传入，追加 1 项社区谷歌瓦片视图模型并设为默认。
-       Cesium 1.132 官方列表首项「必应航空影像」走 ion asset 2，ion 不可达时
-       异步 provider 永远 pending，globe 四叉树瓦片不渲染 → 整颗地球不显示。 */
-    var officialVMs=Cesium.createDefaultImageryProviderViewModels();
-    var defaultVM=null;
-    for(var vi=0;vi<officialVMs.length;vi++){
-      if(/Natural Earth/i.test(officialVMs[vi].name)){defaultVM=officialVMs[vi];break;}
+function loadImage(url,ms){
+  return new Promise(function(resolve,reject){
+    var im=new Image(),settled=false;
+    im.crossOrigin='anonymous';
+    var timer=setTimeout(function(){if(settled)return;settled=true;reject(new Error('加载超时'));},ms||6000);
+    im.onload=function(){if(settled)return;settled=true;clearTimeout(timer);resolve(im);};
+    im.onerror=function(){if(settled)return;settled=true;clearTimeout(timer);reject(new Error('不可达'));};
+    im.src=url;
+  });
+}
+
+/* ---------- 3. 第一步：Cesium 组件库 ---------- */
+function injectWidgetsCss(base){
+  var link=document.createElement('link');
+  link.rel='stylesheet';link.href=base+'Widgets/widgets.css';
+  document.head.appendChild(link);
+}
+async function stepCesium(){
+  var custom=/[?&]cesium=([^&#]+)/.exec(location.search);
+  var list=custom?[decodeURIComponent(custom[1])]:[CESIUM_LOCAL].concat(CESIUM_CDN);
+  for(var i=0;i<list.length;i++){
+    var url=list[i];
+    window.CESIUM_BASE_URL=url.replace(/Cesium\.js$/,'');
+    try{
+      await loadScript(url,9000);
+      if(!window.Cesium)throw new Error('脚本已加载但无 Cesium 全局');
+      log('Cesium 已加载：'+url);
+      injectWidgetsCss(window.CESIUM_BASE_URL);
+      return true;
+    }catch(e){
+      log(url.charAt(0)==='.'?'同站无 Cesium Build，改用在线 CDN':
+        '三维库不可达：'+url+'（'+e.message+'）');
     }
-    var gvm=communityGoogleVM(officialVMs);
-    var allVMs=gvm?officialVMs.concat([gvm]):officialVMs;
-    viewer=new Cesium.Viewer('cesiumContainer',{
-      imageryProviderViewModels:allVMs,
-      selectedImageryProviderViewModel:gvm||defaultVM||officialVMs[0],
-      geocoder:true,animation:true,timeline:true,navigationHelpButton:true,
-      baseLayerPicker:true,sceneModePicker:true,fullscreenButton:true,homeButton:true,
-      shouldAnimate:true});
-  }catch(e){log('Cesium 初始化失败：'+e.message);return;}
+  }
+  return false;
+}
+
+/* ---------- 4. 第二步：three.js 画面库 ---------- */
+async function stepThree(){
+  var custom=/[?&]three=([^&#]+)/.exec(location.search);
+  var list=custom?[decodeURIComponent(custom[1])]:[THREE_LOCAL].concat(THREE_CDN);
+  for(var i=0;i<list.length;i++){
+    try{
+      var m=await loadModule(list[i],9000);
+      if(!m||!m.WebGLRenderer)throw new Error('模块无 WebGLRenderer');
+      THREE=m;
+      log('three.js 已加载：'+list[i]+'（r'+(m.REVISION||'?')+'）');
+      return true;
+    }catch(e){
+      log(list[i].charAt(0)==='.'?'同站无 three Build，改用在线 CDN':
+        'three.js 不可达：'+list[i]+'（'+e.message+'）');
+    }
+  }
+  return false;
+}
+
+/* ---------- 5. 在线社区地图库（官方选择器的谷歌瓦片项） ---------- */
+function googleProvider(){
+  return (window.Cesium&&window.Cesium.GoogleImageryProvider)||window.GoogleImageryProvider;
+}
+async function stepCommunityMap(){
+  for(var i=0;i<COMMUNITY_MAP_CDN.length;i++){
+    try{
+      await loadScript(COMMUNITY_MAP_CDN[i],6000);
+      if(googleProvider()){log('社区地图库已在线加载（GoogleImageryProvider 可用）');return true;}
+    }catch(e){log('社区地图库 CDN 不可达：'+COMMUNITY_MAP_CDN[i]);}
+  }
+  return false;
+}
+function communityGoogleVM(officialVMs){
+  var G=googleProvider();
+  if(!G)return null;
+  return new Cesium.ProviderViewModel({
+    name:'谷歌影像（社区）',
+    iconUrl:officialVMs[0].iconUrl,
+    tooltip:'@cesium-china/cesium-map 在线社区谷歌瓦片 · '+CFG.gstyle,
+    category:'影像',
+    creationFunction:function(){
+      var p=new G({style:CFG.gstyle,crs:'WGS84'});
+      log('社区谷歌瓦片 : style='+CFG.gstyle+' crs=WGS84');
+      return p;
+    }
+  });
+}
+
+/* ---------- 6. 建 Cesium Viewer（组件 + 相机 + 时钟） ---------- */
+function stepViewer(hasCommunity){
+  var officialVMs=Cesium.createDefaultImageryProviderViewModels();
+  var defaultVM=null;
+  for(var vi=0;vi<officialVMs.length;vi++){
+    if(/Natural Earth/i.test(officialVMs[vi].name)){defaultVM=officialVMs[vi];break;}
+  }
+  var gvm=hasCommunity?communityGoogleVM(officialVMs):null;
+  var allVMs=gvm?officialVMs.concat([gvm]):officialVMs;
+  viewer=new Cesium.Viewer('cesiumContainer',{
+    imageryProviderViewModels:allVMs,
+    selectedImageryProviderViewModel:gvm||defaultVM||officialVMs[0],
+    geocoder:true,animation:true,timeline:true,navigationHelpButton:true,
+    baseLayerPicker:true,sceneModePicker:true,fullscreenButton:true,homeButton:true,
+    shouldAnimate:true});
+
+  /* Cesium 画布透明：可见像素全交给 three.js；官方组件原样保留 */
+  viewer.canvas.style.opacity=CFG.ces;
+  log('Cesium 画布浓度 : '+CFG.ces+'（?ces=0~1 可调出来对比大小，不影响结构）');
+
   var sc=viewer.scene;
   sc.globe.show=true;
   sc.globe.baseColor=Cesium.Color.fromCssColorString('#123a5c');
@@ -293,9 +332,9 @@ function buildViewer(){
     }
   }catch(e){}
 
-  applyQuality(FX.q);
   zhInit();
 
+  /* 官方搜索按钮：本地地名/坐标，不依赖 ion geocoder */
   setTimeout(function(){
     var inp=document.querySelector('.cesium-geocoder-input');
     if(!inp)return;
@@ -316,18 +355,203 @@ function buildViewer(){
       log('官方底图选择器 : 选中「'+(item.name||'')+'」');
     });
   }catch(e){}
-
-  /* 在线社区 Atmosphere：异步加载，不阻塞原生画面出图 */
-  initCommunityAtmosphere();
-  log('Cesium 原生画面已出图，正在在线加载社区 Atmosphere 模块…');
+}
+function applyQuality(){
+  log('画质档 : '+CFG.q+'（渲染倍率 '+SET.pr+' / 分段 '+SET.lon+'×'+SET.lat
+    +' / 阴影 '+SET.shadow+'² / 星点 '+SET.stars+'）');
 }
 
-/* ---------- 8. 最后兜底：Cesium CDN 全挂也不黑屏 ---------- */
+/* ---------- 7. three.js 画面贴图 ---------- */
+/* XYZ 墨卡托瓦片 → 等距圆柱贴图：启动时一次性拼接，不逐帧 */
+async function googleEquirect(W,H){
+  var Z=2,N=1<<Z,TS=256,SW=N*TS;
+  var src=document.createElement('canvas');src.width=src.height=SW;
+  var sc=src.getContext('2d',{willReadFrequently:true});
+  var url=TILE_URL.replace('{lyrs}',GM_STYLE[CFG.gstyle]||'s').replace('{z}',Z);
+  var ok=0,jobs=[];
+  for(var y=0;y<N;y++)for(var x=0;x<N;x++){
+    (function(x,y){
+      jobs.push(loadImage(url.replace('{x}',x).replace('{y}',y),6000).then(function(im){
+        try{sc.drawImage(im,x*TS,y*TS,TS,TS);ok++;}catch(e){}
+      })['catch'](function(){}));
+    })(x,y);
+  }
+  await Promise.all(jobs);
+  if(ok<N*N/2)throw new Error('瓦片可用 '+ok+'/'+(N*N));
+  var sd=sc.getImageData(0,0,SW,SW).data;
+  var dst=document.createElement('canvas');dst.width=W;dst.height=H;
+  var dc=dst.getContext('2d'),od=dc.createImageData(W,H),dd=od.data;
+  for(var py=0;py<H;py++){
+    var lat=(0.5-(py+0.5)/H)*180;
+    lat=Math.max(-85.05,Math.min(85.05,lat));
+    var lr=lat*Math.PI/180;
+    var my=Math.floor((1-Math.log(Math.tan(Math.PI/4+lr/2))/Math.PI)/2*SW);
+    my=Math.min(SW-1,Math.max(0,my));
+    for(var px=0;px<W;px++){
+      var lon=-180+(px+0.5)/W*360;
+      var mx=Math.min(SW-1,Math.floor((lon+180)/360*SW));
+      var si=(my*SW+mx)*4,di=(py*W+px)*4;
+      dd[di]=sd[si];dd[di+1]=sd[si+1];dd[di+2]=sd[si+2];dd[di+3]=255;
+    }
+  }
+  dc.putImageData(od,0,0);
+  return {canvas:dst,tiles:ok};
+}
+function proceduralEquirect(W,H){
+  var c=document.createElement('canvas');c.width=W;c.height=H;
+  var g=c.getContext('2d');
+  var gr=g.createLinearGradient(0,0,0,H);
+  gr.addColorStop(0,'#2a5f92');gr.addColorStop(0.5,'#1c4c7e');gr.addColorStop(1,'#2a5f92');
+  g.fillStyle=gr;g.fillRect(0,0,W,H);
+  var blobs=[[0.16,0.35,0.09,0.13],[0.22,0.62,0.06,0.16],[0.52,0.32,0.15,0.12],
+             [0.58,0.58,0.09,0.14],[0.82,0.66,0.07,0.08]];
+  g.fillStyle='#4d7a52';
+  for(var i=0;i<blobs.length;i++){
+    var b=blobs[i];g.beginPath();g.ellipse(b[0]*W,b[1]*H,b[2]*W,b[3]*H,0.3,0,Math.PI*2);g.fill();
+  }
+  g.fillStyle='rgba(235,242,250,.85)';
+  g.fillRect(0,0,W,H*0.045);g.fillRect(0,H*0.955,W,H*0.045);
+  return {canvas:c,tiles:0};
+}
+async function stepTexture(){
+  var W=1024,H=512;
+  if(CFG.tiles==='google'){
+    try{
+      var r=await googleEquirect(W,H);
+      STATE.texSrc='社区谷歌瓦片('+CFG.gstyle+')';STATE.tiles=r.tiles;
+      log('纹理 : 社区谷歌瓦片 '+r.tiles+'/16 格，lyrs='+GM_STYLE[CFG.gstyle]);
+      return r.canvas;
+    }catch(e){log('纹理 : 社区谷歌瓦片不可用（'+e.message+'），回退在线地球纹理');}
+  }else log('纹理 : ?tiles=off，跳过社区瓦片');
+  for(var i=0;i<FALLBACK_TEX.length;i++){
+    try{
+      var im=await loadImage(FALLBACK_TEX[i],8000);
+      var c=document.createElement('canvas');c.width=W;c.height=H;
+      c.getContext('2d').drawImage(im,0,0,W,H);
+      STATE.texSrc='在线地球纹理';
+      log('纹理 : 在线地球纹理已加载 '+FALLBACK_TEX[i]);
+      return c;
+    }catch(e){log('纹理 : 在线纹理不可达 '+FALLBACK_TEX[i]);}
+  }
+  STATE.texSrc='程序化占位球';
+  log('纹理 : 全部外部纹理不可达，使用程序化占位球（不黑屏）');
+  showNotice('在线纹理均不可达，已显示程序化地球占位；换网络后刷新可恢复真实影像');
+  return proceduralEquirect(W,H).canvas;
+}
+
+/* ---------- 8. 建 three.js 场景（全部可见像素） ---------- */
+function buildScene(texCanvas){
+  var app=document.getElementById('gl');
+  var renderer=new THREE.WebGLRenderer({antialias:true,alpha:false});
+  renderer.setPixelRatio(SET.pr);
+  renderer.setSize(app.clientWidth||innerWidth,app.clientHeight||innerHeight);
+  renderer.shadowMap.enabled=true;
+  renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+  app.appendChild(renderer.domElement);
+  STATE.renderer=renderer;
+
+  var scene=new THREE.Scene();
+  scene.background=new THREE.Color(0x03060c);
+  /* 相机 fov/aspect 每帧从 Cesium frustum 同步，保证地球大小一致 */
+  var camera=new THREE.PerspectiveCamera(46.83,(app.clientWidth||innerWidth)/(app.clientHeight||innerHeight),1,1e9);
+  camera.position.set(R*2.2,R*1.4,R*2.2);camera.lookAt(0,0,0);
+  STATE.scene=scene;STATE.camera=camera;
+
+  /* 星空：静态程序化点，不逐帧上传 */
+  var sn=SET.stars,sp=new Float32Array(sn*3),sc2=new Float32Array(sn*3);
+  for(var i=0;i<sn;i++){
+    var u=Math.random()*2-1,th=Math.random()*Math.PI*2,r=R*(20+Math.random()*25);
+    var s=Math.sqrt(1-u*u),w=0.55+Math.random()*0.45;
+    sp[i*3]=r*s*Math.cos(th);sp[i*3+1]=r*u;sp[i*3+2]=r*s*Math.sin(th);
+    sc2[i*3]=w*0.85;sc2[i*3+1]=w*0.92;sc2[i*3+2]=w;
+  }
+  var sg=new THREE.BufferGeometry();
+  sg.setAttribute('position',new THREE.BufferAttribute(sp,3));
+  sg.setAttribute('color',new THREE.BufferAttribute(sc2,3));
+  scene.add(new THREE.Points(sg,new THREE.PointsMaterial({size:R*0.04,vertexColors:true,
+    sizeAttenuation:true,transparent:true,opacity:0.9})));
+
+  /* three.js 自身光照（场景照明，不是后处理光影） */
+  scene.add(new THREE.AmbientLight(0x4a6a8c,1.05));
+  var sun=new THREE.DirectionalLight(0xffffff,2.0);
+  sun.position.set(R*5,R*3,R*5);
+  sun.castShadow=true;
+  sun.shadow.mapSize.set(SET.shadow,SET.shadow);
+  sun.shadow.camera.near=R;sun.shadow.camera.far=R*20;
+  sun.shadow.camera.left=-R*2;sun.shadow.camera.right=R*2;
+  sun.shadow.camera.top=R*2;sun.shadow.camera.bottom=-R*2;
+  scene.add(sun);
+
+  /* 球体几何：UV 与 dir(lon,lat) 同源，ECEF 米制，与 Cesium 同半径 */
+  var L=SET.lon,B=SET.lat,pos=[],nor=[],uv=[],idx=[];
+  for(var iy=0;iy<=B;iy++){
+    var v=iy/B,lat=90-v*180;
+    for(var ix=0;ix<=L;ix++){
+      var uu=ix/L,lon=-180+uu*360,d=dir(lon,lat);
+      pos.push(d.x*R,d.y*R,d.z*R);nor.push(d.x,d.y,d.z);uv.push(uu,v);
+    }
+  }
+  for(var y=0;y<B;y++)for(var x=0;x<L;x++){
+    var a=y*(L+1)+x,b=a+1,c=a+(L+1),e=c+1;
+    idx.push(a,c,b,b,c,e);
+  }
+  var geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  geo.setAttribute('normal',new THREE.Float32BufferAttribute(nor,3));
+  geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+  geo.setIndex(idx);
+
+  var tex=new THREE.CanvasTexture(texCanvas);
+  tex.flipY=false;                       // canvas 顶行 = v0 = 北纬 90
+  tex.colorSpace=THREE.SRGBColorSpace||undefined;
+  tex.anisotropy=Math.min(4,renderer.capabilities.getMaxAnisotropy());
+  STATE.texture=tex;
+
+  var group=new THREE.Group();STATE.group=group;scene.add(group);
+  var earth=new THREE.Mesh(geo,new THREE.MeshPhongMaterial({map:tex,shininess:6,
+    specular:new THREE.Color(0x223344)}));
+  earth.castShadow=true;earth.receiveShadow=true;
+  STATE.earth=earth;group.add(earth);
+
+  addEventListener('resize',function(){
+    var w=app.clientWidth||innerWidth,h=app.clientHeight||innerHeight;
+    renderer.setSize(w,h);
+  });
+
+  /* 每帧同步 Cesium 相机：fovy / aspectRatio / positionWC / directionWC / upWC */
+  function syncCamera(){
+    if(!viewer)return;
+    try{
+      var c=viewer.camera,f=c.frustum;
+      if(f.fovy&&f.aspectRatio){          // 2D / 正交视图无 fovy，跳过
+        camera.fov=f.fovy*180/Math.PI;
+        camera.aspect=f.aspectRatio;
+        camera.updateProjectionMatrix();
+      }
+      var p=c.positionWC,d=c.directionWC,u=c.upWC;
+      camera.position.set(p.x,p.y,p.z);
+      camera.up.set(u.x,u.y,u.z);
+      camera.lookAt(p.x+d.x,p.y+d.y,p.z+d.z);
+    }catch(e){}
+  }
+  STATE.syncCamera=syncCamera;
+  function frame(){
+    requestAnimationFrame(frame);
+    syncCamera();
+    renderer.render(scene,camera);
+  }
+  frame();
+  applyQuality();
+  log('three.js 画面就绪 : 半径 '+R+'（WGS84），分段 '+L+'×'+B+'，纹理 '+STATE.texSrc);
+}
+
+/* ---------- 9. 兜底 ---------- */
+function fallback(msg){showNotice(msg);draw2DGlobe();}
 function draw2DGlobe(){
-  var c=document.getElementById('fb2d');
-  if(!c){c=document.createElement('canvas');c.id='fb2d';
-    c.style.cssText='position:absolute;inset:0;z-index:2;pointer-events:none;width:100%;height:100%';
-    document.body.appendChild(c);}
+  var c=document.getElementById('fb2d');if(c)return;
+  c=document.createElement('canvas');c.id='fb2d';
+  c.style.cssText='position:absolute;inset:0;z-index:2;pointer-events:none;width:100%;height:100%';
+  document.body.appendChild(c);
   var w=c.width=innerWidth,h=c.height=innerHeight;
   var g=c.getContext('2d'),cx=w/2,cy=h/2,r=Math.min(w,h)*0.36;
   var gr=g.createRadialGradient(cx-r*0.35,cy-r*0.4,r*0.1,cx,cy,r);
@@ -338,9 +562,56 @@ function draw2DGlobe(){
     var y=cy+k*r/4,dx=Math.sqrt(Math.max(0,r*r-(y-cy)*(y-cy)));
     g.beginPath();g.moveTo(cx-dx,y);g.lineTo(cx+dx,y);g.stroke();
   }
-  log('三维库未能加载，已显示内置地球占位；换网络后刷新即可恢复完整画面');
+  log('已显示内置地球占位；换网络或把库放同站后刷新即可恢复完整画面');
 }
-setTimeout(function(){if(!cesiumOk){log('12 秒兜底 : Cesium 未就绪');draw2DGlobe();}},12000);
+
+/* ---------- 10. 启动：Cesium 组件宿主先就绪，three.js 画面随后叠上 ---------- */
+async function boot(){
+  setTimeout(function(){
+    if(!STATE.booted&&!document.getElementById('fb2d')){
+      log('启动超时，立即显示内置地球占位');
+      fallback('三维资源加载超时，已显示内置地球占位');
+    }
+  },14000);
+
+  /* 画面库必需 */
+  if(!await stepThree()){
+    log('three.js 全部不可达，立即显示内置地球占位');
+    fallback('在线 three.js 被当前站点拦截或证书不受信，已显示内置地球占位；'
+      +'把 three Build 放到同站 ./three/build/ 后可恢复');
+    return;
+  }
+
+  /* Cesium 组件：就绪即建 Viewer（相机、时钟、官方控件作为宿主） */
+  var hasCesium=await stepCesium();
+  if(!hasCesium){
+    log('Cesium 组件库不可达：跳过官方组件，three.js 画面继续出图');
+    showNotice('Cesium 官方组件加载失败，画面仍由 three.js 渲染；'
+      +'把 Cesium Build 放到同站 ./cesium/Build/Cesium/ 后可恢复组件');
+  }else{
+    var hasCommunity=await stepCommunityMap();
+    if(!hasCommunity){
+      log('社区地图库在线加载失败，默认退回官方 Natural Earth II');
+      showNotice('社区地图库 CDN 不可达，已退回官方底图（不影响画面）');
+    }
+    try{stepViewer(hasCommunity);}
+    catch(e){
+      log('Cesium 初始化失败：'+e.message+'，仅保留 three.js 画面');
+      showNotice('Cesium 组件初始化失败，画面仍由 three.js 渲染');
+    }
+  }
+
+  var tex;
+  try{tex=await stepTexture();}
+  catch(e){log('纹理步骤异常：'+e.message);tex=proceduralEquirect(1024,512).canvas;}
+  try{buildScene(tex);}
+  catch(e){log('three.js 场景初始化失败：'+e.message);fallback('画面初始化失败，已显示内置地球占位');return;}
+
+  STATE.booted=true;
+  log('画面已出图：Cesium 组件 + three.js 全部像素（fov 逐帧同步，地球大小对齐）');
+}
+boot();
 </script>
 </body>
 </html>
+
