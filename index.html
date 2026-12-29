@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>三维地球 · 社区光影（在线加载）</title>
+<title>三维地球 · 社区 Atmosphere（在线加载）</title>
 <link rel="stylesheet" href="https://unpkg.com/cesium@1.132.0/Build/Cesium/Widgets/widgets.css">
-<!-- 光影代码运行时从在线社区仓库加载，本页不内联任何自写 shader -->
+<!-- 社区 AtmospherePostProcess.js 以 bare specifier 引入 dat.gui，在线 importmap 映射 -->
 <script type="importmap">
 {
   "imports": {
@@ -24,15 +24,16 @@
 
 <script>
 /* ================================================================
-   单渲染管线：Cesium 原生画面 + 在线社区「光影」（固定单链，无面板）
+   单渲染管线：Cesium 原生画面 + 在线社区 Atmosphere（唯一光影）
    ---------------------------------------------------------------
-   1) 光影 = 在线社区 LensFlareBloomStage.js + demo/main.js 的
-      AgXToneMapping 阶段；顺序 光晕 → AgX，无方案切换、无 GUI、
-      无 24MB LUT 资源、不写任何 fragmentShader。
-   2) 影像交还 Cesium 官方底图选择器：官方视图模型 + 必应 quadkey 瓦片
-      （Cesium 自带 tileXYToQuadKey 生成），其余官方图源保持原生行为。
+   1) 光影只挂社区 AtmospherePostProcess（Bruneton 预计算大气：天空 /
+      太阳圆盘 / 空中透视 / 昼夜曝光），在线 import 社区真实 ESM 模块，
+      预置 _gui 跳过其自带 dat.gui 面板，一次 init 固定单阶段，
+      不做方案切换 / remove / add 重建，本页不写任何 fragmentShader。
+   2) 影像完全交还 Cesium 官方底图选择器（默认 15 项视图模型），
+      不写瓦片 URL、不设 level0、不 remap creationCommand，
+      切片/投影/偏移全部由 Cesium 自己处理，瓦片不再偏位。
       不叠 three.js 渲染、不叠第二套引擎。
-   在线模块不可达时如实记录日志，画面退回原生 Cesium，不伪造光影。
    ================================================================ */
 function log(s){ console.log('[三维地球] '+s); }
 addEventListener('unhandledrejection',function(e){
@@ -40,10 +41,6 @@ addEventListener('unhandledrejection',function(e){
   var r=e&&e.reason;
   log('外部资源请求被拒（不影响画面）：'+(r&&r.message||'服务不可达'));
 });
-
-var GH='https://cdn.jsdelivr.net/gh/yuwoniu03/cesium-clouds-atmosphere@main/';
-var LF_URL=GH+'src/AtmosphereFromThreeGeospatial/LensFlareBloomStage.js';
-var DEMO_URL=GH+'demo/main.js';
 
 /* ---------- 1. Cesium 库多 CDN 回退 ---------- */
 var CESIUM_CDN=[
@@ -96,77 +93,45 @@ function findPlace(q){
 var QUALITY={low:{res:0.5,sse:4},mid:{res:0.75,sse:3},high:{res:1,sse:2}};
 var FX={q:/[?&]q=(low|mid|high)/.exec(location.search)?RegExp.$1:'high'};
 
-/* ---------- 4. 在线社区光影（删旧实现后重新加，固定单链） ----------
-   1) LensFlareBloomStage.js：社区真实 ESM 模块，在线 import 后 init()，
-      模块自行把光晕阶段 add 到 postProcessStages；不调用 createGUI()。
-   2) demo/main.js：在线 fetch 源码，原样提取 AgXToneMapping 阶段挂到链尾。
-   顺序 光晕 → AgX。无面板、无方案切换、无 remove/add、无超时降级、
-   无 24MB LUT，本页不写任何 fragmentShader。 */
-var FXCHAIN={lf:null,agx:null,loaded:false};
-async function loadCommunityFX(){
+/* ---------- 4. 在线社区 Atmosphere（唯一光影，装回大气） ----------
+   AtmospherePostProcess.js 为社区真实 ESM 模块，在线 import 后 init()：
+   模块自行 add 一个 PostProcessStage，shader 由其内联 bundle 提供，
+   只需把 .bin LUT 目录指向社区 CDN。init 不阻塞原生画面出图。 */
+var ATMO_BASE='https://cdn.jsdelivr.net/gh/yuwoniu03/cesium-clouds-atmosphere@main/src/AtmosphereFromThreeGeospatial/';
+var ATMO_URL=ATMO_BASE+'AtmospherePostProcess.js';
+var FXCHAIN={atmo:null,stage:null,loaded:false};
+async function initCommunityAtmosphere(){
   if(/[?&]novis=1/.test(location.search)){
-    log('光影 : ?novis=1，不加载在线光影');return;
+    log('光影 : ?novis=1，不加载社区大气');return;
   }
   try{
-    var mod=await import(LF_URL);
-    var LF=mod.LensFlareBloomStage||(mod.default&&mod.default.LensFlareBloomStage);
-    if(!LF)throw new Error('模块无 LensFlareBloomStage 导出');
-    var lf=new LF(viewer,{bloomIntensity:0.05,ghostIntensity:1.1,haloIntensity:0.2});
-    lf.init();                              // 社区模块自行 add，顺序在前
-    FXCHAIN.lf=lf;
-    log('光影 : 社区 LensFlareBloomStage 已在线加载');
-  }catch(e){log('光影 : 光晕在线加载失败：'+e.message);return;}
+    var mod=await import(ATMO_URL);
+    var AtmospherePostProcess=mod.AtmospherePostProcess||(mod.default&&mod.default.AtmospherePostProcess);
+    if(!AtmospherePostProcess)throw new Error('模块无 AtmospherePostProcess 导出');
+    log('光影 : 社区 AtmospherePostProcess 模块已在线加载');
 
-  try{
-    var r=await fetch(DEMO_URL);
-    if(!r.ok)throw new Error('HTTP '+r.status);
-    var src=await r.text();
-    var s=src.indexOf('const agxStage = new Cesium.PostProcessStage({');
-    var e2=src.indexOf('viewer.scene.postProcessStages.add(agxStage);',s);
-    if(s<0||e2<0)throw new Error('demo/main.js 中未找到 AgX 阶段片段');
-    var stage=new Function('Cesium','viewer',
-      src.slice(s,e2)+'\nreturn agxStage;')(window.Cesium,viewer);
-    viewer.scene.postProcessStages.add(stage);   // 链尾
-    FXCHAIN.agx=stage;
-    log('光影 : 社区 AgXToneMapping 已在线加载');
-  }catch(e){log('光影 : AgX 在线加载失败：'+e.message);return;}
-
-  FXCHAIN.loaded=true;
-  log('光影 : 社区光影就绪（LensFlareBloom → AgX），链长 '+
-    viewer.scene.postProcessStages.length);
-}
-
-/* ---------- 5. 影像源：交还 Cesium 官方底图选择器 ----------
-   用 Cesium.createDefaultImageryProviderViewModels() 生成官方视图模型，
-   只把前 3 个 Bing 项的 creationCommand 换成必应 quadkey 在线瓦片
-   （不依赖 ion），其余官方选项保持原生行为；影像层的增删切换全部由
-   官方 BaseLayerPicker 自行完成，本页不再拦截、不再 remap。
-   Bing 用 quadkey 而非 x/y/z：/tiles/{style}{q}.jpeg?g=1，
-   quadkey 由 Cesium 自带 tileXYToQuadKey 生成，level0 为 2×2。 */
-var BING_STYLE={aerial:{s:'a',ext:'jpeg'},labels:{s:'h',ext:'jpeg'},road:{s:'r',ext:'png'}};
-function tileProvider(key){
-  var b=BING_STYLE[key]||BING_STYLE.aerial;
-  return new Cesium.UrlTemplateImageryProvider({
-    url:'https://ecn.t{s}.tiles.virtualearth.net/tiles/'+b.s+'{q}.'+b.ext+'?g=1',
-    subdomains:['0','1','2','3'],
-    customTags:{q:function(provider,x,y,level){
-      return Cesium.BingMapsImageryProvider.tileXYToQuadKey(x,y,level);
-    }},
-    tilingScheme:new Cesium.WebMercatorTilingScheme({
-      numberOfLevelZeroTilesX:2,numberOfLevelZeroTilesY:2}),
-    maximumLevel:19,
-    credit:new Cesium.Credit('© Microsoft Bing Maps')});
-}
-function officialImageryViewModels(){
-  var list=Cesium.createDefaultImageryProviderViewModels();
-  ['aerial','labels','road'].forEach(function(k,i){
-    if(!list[i])return;
-    list[i]._creationCommand=Cesium.createCommand(function(){
-      return Promise.resolve(tileProvider(k));
+    var atmo=new AtmospherePostProcess(viewer,{
+      assetsBaseUrl:ATMO_BASE+'assets/',
+      shaderBaseUrl:ATMO_BASE+'Shaders/'
     });
-  });
-  return list;
+    atmo._gui={};                 // 跳过社区自带 dat.gui 面板（面板已撤）
+    FXCHAIN.atmo=atmo;
+    await atmo.init();            // 一次 init，永不重建
+    FXCHAIN.stage=atmo.stage;
+    FXCHAIN.loaded=true;
+    log('光影 : 社区 Atmosphere 就绪（Bruneton 大气），链长 '+
+      viewer.scene.postProcessStages.length);
+  }catch(e){
+    log('光影 : 社区 Atmosphere 加载失败：'+e.message+'（保持原生画面）');
+  }
 }
+
+/* ---------- 5. 影像源：完全交还 Cesium 官方底图选择器 ----------
+   不传任何 imageryProviderViewModels / selectedImageryProviderViewModel，
+   由 Viewer 内部调用 createDefaultImageryProviderViewModels() 生成官方
+   15 项视图模型，影像 provider 的 tilingScheme、切片方案、投影与偏移
+   全部由 Cesium 自己处理。本页不写瓦片 URL、不设 level0、不 remap
+   creationCommand —— 这段自定义代码就是瓦片偏位的来源，已整段删除。 */
 
 /* ---------- 6. 汉化 ---------- */
 var viewer=null;
@@ -179,24 +144,36 @@ var ZH={'Enter an address or landmark...':'请输入地址或地标…','Enter a
   'Natural Earth II':'自然地球 II','ArcGIS World Imagery':'ArcGIS 世界影像',
   'Esri World Imagery':'Esri 世界影像','Esri World Ocean':'Esri 世界海洋',
   'Esri World Topo Map':'Esri 世界地形图','OpenStreetMap':'开放街道图','Open Street Map':'开放街道图',
-  'Carto':'Carto 街道图','Stadia x Stamen Watercolor':'水彩地图','Stadia x Stamen Toner':'Stadia 墨线地图',
-  'Cesium ion':'推荐（Cesium ion）','WGS84 Ellipsoid':'WGS84 椭球','Cesium World Terrain':'Cesium 世界地形'};
-function zh(s){s=String(s).replace(/\s+/g,' ').trim();return ZH[s]||s;}
-function zhWalk(root){
-  if(!root)return;
-  (function walk(n){
-    if(n.nodeType===3){var v=n.nodeValue,x=zh(v);if(x!==v)n.nodeValue=x;return;}
-    if(n.nodeType!==1)return;
-    ['title','placeholder','aria-label'].forEach(function(a){
-      var v=n.getAttribute&&n.getAttribute(a);if(v){var x=zh(v);if(x!==v)n.setAttribute(a,x);}});
-    for(var i=0;i<n.childNodes.length;i++)walk(n.childNodes[i]);
-  })(root);
+  'Mapbox Streets':'Mapbox 街道图','Mapbox Satellite':'Mapbox 卫星影像','Mapbox Outdoors':'Mapbox 户外图',
+  'Stamen Watercolor':'水彩地图','Stamen Toner':'墨线地图','CartoDB Positron':'浅色底图',
+  'CartoDB Dark Matter':'深色底图','WGS84 Ellipsoid':'WGS84 椭球',
+  'Ellipsoid':'椭球','No terrain':'无地形','Other terrain':'其他地形',
+  'Navigation Instructions':'操作说明','Animation':'动画','Timeline':'时间轴',
+  'Base Layer Picker':'底图选择器','Scene Mode Picker':'视图模式','Fullscreen':'全屏',
+  'Info Box':'信息框','Selection Indicator':'选择指示器','Geocoder':'搜索'};
+function zh(t){return ZH[t]||t;}
+function zhWalk(node){
+  if(!node)return;
+  if(node.nodeType===3&&node.nodeValue){
+    var v=zh(node.nodeValue.trim());
+    if(v!==node.nodeValue.trim())node.nodeValue=v;
+    return;
+  }
+  if(node.nodeType!==1)return;
+  ['title','placeholder','aria-label'].forEach(function(k){
+    if(node.hasAttribute&&node.hasAttribute(k)){
+      var v=zh(node.getAttribute(k));
+      if(v!==node.getAttribute(k))try{node.setAttribute(k,v);}catch(e){}
+    }
+  });
+  for(var i=0;i<node.childNodes.length;i++)zhWalk(node.childNodes[i]);
 }
 function zhInit(){
   try{
     var vm=viewer.baseLayerPicker.viewModel;
-    [vm.imageryProviderViewModels,vm.terrainProviderViewModels].forEach(function(l){
-      (l||[]).forEach(function(p){
+    [vm.imageryProviderViewModels,vm.terrainProviderViewModels].forEach(function(list){
+      if(!list)return;
+      list.forEach(function(p){
         ['name','tooltip','category'].forEach(function(k){
           if(typeof p[k]==='function'){try{p[k](zh(p[k]()));}catch(e){}}
           else if(typeof p[k]==='string'){try{p[k]=zh(p[k]);}catch(e){}}
@@ -225,10 +202,7 @@ function applyQuality(q){
 }
 function initCesium(){
   try{
-    var imageryViewModels=officialImageryViewModels();
     viewer=new Cesium.Viewer('cesiumContainer',{
-      imageryProviderViewModels:imageryViewModels,
-      selectedImageryProviderViewModel:imageryViewModels[0],
       geocoder:true,animation:true,timeline:true,navigationHelpButton:true,
       baseLayerPicker:true,sceneModePicker:true,fullscreenButton:true,homeButton:true,
       shouldAnimate:true});
@@ -286,9 +260,9 @@ function initCesium(){
     });
   }catch(e){}
 
-  /* 在线加载社区光影（唯一光影来源，无面板） */
-  loadCommunityFX();
-  log('Cesium 原生画面已出图，正在在线加载社区光影模块…');
+  /* 在线社区 Atmosphere：异步加载，不阻塞原生画面出图 */
+  initCommunityAtmosphere();
+  log('Cesium 原生画面已出图，正在在线加载社区 Atmosphere 模块…');
 }
 
 /* ---------- 8. 最后兜底：Cesium CDN 全挂也不黑屏 ---------- */
