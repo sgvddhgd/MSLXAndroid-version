@@ -230,9 +230,9 @@ loadCDN();
 
 <script type="module">
 /* ================================================================
-   1. three.js 单层画面 + 完整社区画面增强
+   1. three.js 单层画面 + 完整社区画面增强（默认）
    ---------------------------------------------------------------
-   完整增强链（对齐 cesium-clouds-atmosphere 社区 demo 的管线顺序，
+   完整社区画面增强（对齐 cesium-clouds-atmosphere 社区 demo 的管线顺序，
    全部移植成 three 的 ShaderPass，内联自包含、零 30MB LUT 依赖）：
 
      RenderPass
@@ -253,9 +253,10 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { GUI } from 'dat.gui';
 
-var SH={"vertex": "varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }", "atmosphere": "uniform sampler2D tDiffuse;\nuniform vec2 uRes;\nuniform vec3 uCamPos;\nuniform vec3 uSunDir;\nuniform vec3 uCamRight;\nuniform vec3 uCamUp;\nuniform vec3 uCamForward;\nuniform float uTanHalf;\nuniform float uAspect;\nuniform float uR;\nuniform float uAtmoTop;\nuniform float uDay;\nuniform float uTime;\nvarying vec2 vUv;\n\nvec3 viewDir(vec2 uv){\n  vec2 p = uv*2.0 - 1.0;\n  return normalize(uCamForward + uCamRight*p.x*uTanHalf*uAspect + uCamUp*p.y*uTanHalf);\n}\nvec2 sphereHit(vec3 ro, vec3 rd, float rad){\n  float b = dot(ro, rd), c = dot(ro, ro) - rad*rad, h = b*b - c;\n  if(h < 0.0) return vec2(-1.0, -1.0);\n  h = sqrt(h); return vec2(-b-h, -b+h);\n}\nfloat hash13(vec3 p){\n  p = fract(p*0.3183099 + 0.1);\n  p *= 17.0;\n  return fract(p.x*p.y*p.z*(p.x+p.y+p.z));\n}\nfloat noise3(vec3 p){\n  vec3 i = floor(p), f = fract(p);\n  f = f*f*(3.0-2.0*f);\n  return mix(mix(mix(hash13(i+vec3(0,0,0)),hash13(i+vec3(1,0,0)),f.x),\n                 mix(hash13(i+vec3(0,1,0)),hash13(i+vec3(1,1,0)),f.x),f.y),\n             mix(mix(hash13(i+vec3(0,0,1)),hash13(i+vec3(1,0,1)),f.x),\n                 mix(hash13(i+vec3(0,1,1)),hash13(i+vec3(1,1,1)),f.x),f.y),f.z);\n}\nfloat fbm(vec3 p){\n  return 0.55*noise3(p) + 0.30*noise3(p*2.03) + 0.15*noise3(p*4.11);\n}\nuniform float uScatter;\nuniform float uAerial;\n\nvoid main(){\n  vec4 src = texture2D(tDiffuse, vUv);\n  vec3 ro = uCamPos, rd = viewDir(vUv);\n  vec2 e = sphereHit(ro, rd, uR);\n  float planet = e.x > 0.0 ? 1.0 : 0.0;\n  float skyAmount = 1.0 - planet;\n  float mu = dot(rd, uSunDir);\n  float rayleigh = 0.75*(1.0 + mu*mu);\n  float sunGlow = pow(max(mu,0.0), 6.0);\n  vec3 up = normalize(ro);\n  float limb = clamp(1.0 - abs(dot(rd, up)), 0.0, 1.0);\n\n  vec3 daySky = vec3(0.24, 0.50, 0.95);\n  vec3 twSky  = vec3(1.00, 0.46, 0.20);\n  vec3 nightSky = vec3(0.015, 0.025, 0.055);\n  vec3 sky = mix(nightSky, daySky, uDay);\n  sky = mix(sky, twSky, (1.0-uDay)*sunGlow*0.85);\n  float strength = (0.20 + 0.80*limb)*(0.35 + 0.65*rayleigh);\n  vec3 scatter = sky*strength*uScatter;\n\n  float starFade = mix(1.0, 0.22, uDay);\n  vec3 col = src.rgb*mix(starFade, 1.0, planet)\n           + scatter*(skyAmount*0.9 + planet*0.08);\n  if(e.x > 0.0){\n    float fog = 1.0 - exp(-max(e.x - uR, 0.0)/2.2e7);\n    col = mix(col, sky*0.75, fog*0.35*uAerial);\n  }\n  gl_FragColor = vec4(col, src.a);\n}\n", "clouds": "uniform sampler2D tDiffuse;\nuniform vec2 uRes;\nuniform vec3 uCamPos;\nuniform vec3 uSunDir;\nuniform vec3 uCamRight;\nuniform vec3 uCamUp;\nuniform vec3 uCamForward;\nuniform float uTanHalf;\nuniform float uAspect;\nuniform float uR;\nuniform float uAtmoTop;\nuniform float uDay;\nuniform float uTime;\nvarying vec2 vUv;\n\nvec3 viewDir(vec2 uv){\n  vec2 p = uv*2.0 - 1.0;\n  return normalize(uCamForward + uCamRight*p.x*uTanHalf*uAspect + uCamUp*p.y*uTanHalf);\n}\nvec2 sphereHit(vec3 ro, vec3 rd, float rad){\n  float b = dot(ro, rd), c = dot(ro, ro) - rad*rad, h = b*b - c;\n  if(h < 0.0) return vec2(-1.0, -1.0);\n  h = sqrt(h); return vec2(-b-h, -b+h);\n}\nfloat hash13(vec3 p){\n  p = fract(p*0.3183099 + 0.1);\n  p *= 17.0;\n  return fract(p.x*p.y*p.z*(p.x+p.y+p.z));\n}\nfloat noise3(vec3 p){\n  vec3 i = floor(p), f = fract(p);\n  f = f*f*(3.0-2.0*f);\n  return mix(mix(mix(hash13(i+vec3(0,0,0)),hash13(i+vec3(1,0,0)),f.x),\n                 mix(hash13(i+vec3(0,1,0)),hash13(i+vec3(1,1,0)),f.x),f.y),\n             mix(mix(hash13(i+vec3(0,0,1)),hash13(i+vec3(1,0,1)),f.x),\n                 mix(hash13(i+vec3(0,1,1)),hash13(i+vec3(1,1,1)),f.x),f.y),f.z);\n}\nfloat fbm(vec3 p){\n  return 0.55*noise3(p) + 0.30*noise3(p*2.03) + 0.15*noise3(p*4.11);\n}\nuniform float uCloudBot;\nuniform float uCloudTop;\nuniform float uCloudAmount;\nuniform float uCloudSteps;\n\nvoid main(){\n  vec4 src = texture2D(tDiffuse, vUv);\n  vec3 ro = uCamPos, rd = viewDir(vUv);\n  vec2 e = sphereHit(ro, rd, uR);\n  vec2 ct = sphereHit(ro, rd, uCloudTop);\n  vec2 cb = sphereHit(ro, rd, uCloudBot);\n  float tEnter = max(ct.x, 0.0);\n  float tExit = ct.y;\n  if(cb.y > 0.0) tExit = min(tExit, cb.y);\n  if(e.x > 0.0) tExit = min(tExit, e.x);\n  if(tExit <= tEnter || uCloudAmount < 0.001){ gl_FragColor = src; return; }\n\n  int steps = int(uCloudSteps);\n  float dt = (tExit - tEnter)/float(steps);\n  vec3 drift = vec3(uTime*0.0035, 0.0, uTime*0.0018);\n  vec3 acc = vec3(0.0);\n  float trans = 1.0;\n  vec3 lit = mix(vec3(0.34,0.41,0.55), vec3(1.0,0.97,0.90), 0.35+0.65*uDay);\n  vec3 warm = vec3(1.0,0.62,0.34);\n  float mu = dot(rd, uSunDir);\n\n  for(int i=0;i<16;i++){\n    if(i >= steps) break;\n    vec3 p = ro + rd*(tEnter + (float(i)+0.5)*dt);\n    float hs = clamp((length(p) - uCloudBot)/(uCloudTop-uCloudBot), 0.0, 1.0);\n    float shape = sin(3.14159265*hs);\n    float n = fbm(p/92000.0 + drift);\n    float d = clamp((n - 0.50)*3.4, 0.0, 1.0)*shape*uCloudAmount;\n    vec3 pl = p + uSunDir*52000.0;\n    float nl = fbm(pl/92000.0 + drift);\n    float sh = clamp(0.42 + 0.58*(n-nl)*2.0, 0.0, 1.0);\n    float al = clamp(d*dt/110000.0, 0.0, 0.42);\n    vec3 c = lit*(0.30+0.70*sh) + warm*pow(max(mu,0.0),6.0)*(1.0-uDay)*0.35;\n    acc += trans*al*c;\n    trans *= (1.0-al);\n  }\n  vec3 col = src.rgb*trans + acc;\n  gl_FragColor = vec4(col, src.a);\n}\n", "godrays": "uniform sampler2D tDiffuse;\nuniform vec2 uSunUV;\nuniform float uSunVis;\nuniform float uGodrays;\nvarying vec2 vUv;\nvoid main(){\n  vec4 src = texture2D(tDiffuse, vUv);\n  if(uSunVis < 0.01 || uGodrays < 0.001){ gl_FragColor = src; return; }\n  vec2 dir = (uSunUV - vUv)*0.62;\n  float decay = 1.0, w = 0.0;\n  vec3 acc = vec3(0.0);\n  for(int i=0;i<12;i++){\n    vec2 uv = clamp(vUv + dir*(float(i)/12.0), 0.0, 1.0);\n    vec3 s = texture2D(tDiffuse, uv).rgb;\n    float lum = dot(s, vec3(0.2126,0.7152,0.0722));\n    acc += vec3(1.0,0.86,0.66)*max(lum-0.42,0.0)*decay;\n    w += decay; decay *= 0.88;\n  }\n  gl_FragColor = vec4(src.rgb + acc/max(w,0.001)*uGodrays*0.42, src.a);\n}\n", "lens": "uniform sampler2D tDiffuse;\nuniform vec2 uSunUV;\nuniform float uSunVis;\nuniform float u_bloomIntensity;\nuniform float u_ghostIntensity;\nuniform float u_haloIntensity;\nvarying vec2 vUv;\n\nfloat getGhost(vec2 uv, vec2 sunUV, float offset, float size) {\n  vec2 center = vec2(0.5);\n  vec2 sunToCenter = center - sunUV;\n  vec2 ghostPos = center + sunToCenter * offset;\n  float dist = length(uv - ghostPos);\n  return exp(-dist * dist * size);\n}\nvoid main(){\n  vec4 color = texture2D(tDiffuse, vUv);\n  vec2 uv = vUv;\n  vec2 sunUV = uSunUV;\n  bool sunInScreen = sunUV.x >= 0.0 && sunUV.x <= 1.0 && sunUV.y >= 0.0 && sunUV.y <= 1.0;\n  if(!sunInScreen || uSunVis < 0.01){ gl_FragColor = color; return; }\n  float ghostSize = 650.0;\n  vec3 flare = vec3(0.0);\n  flare += getGhost(uv, sunUV, -5.0, ghostSize*0.5) * vec3(0.8,0.8,1.0) * 0.012;\n  flare += getGhost(uv, sunUV, -1.5, ghostSize) * vec3(1.0,0.8,0.4) * 0.02;\n  flare += getGhost(uv, sunUV, -0.4, ghostSize) * vec3(0.9,1.0,0.8) * 0.02;\n  flare += getGhost(uv, sunUV, -0.2, ghostSize) * vec3(1.0,0.8,0.4) * 0.025;\n  flare += getGhost(uv, sunUV, -0.1, ghostSize) * vec3(0.9,0.7,0.7) * 0.025;\n  flare += getGhost(uv, sunUV,  0.7, ghostSize) * vec3(0.5,1.0,0.4) * 0.015;\n  flare += getGhost(uv, sunUV,  1.0, ghostSize) * vec3(0.5,0.5,0.5) * 0.02;\n  flare += getGhost(uv, sunUV,  2.5, ghostSize) * vec3(1.0,1.0,0.6) * 0.02;\n  flare += getGhost(uv, sunUV, 10.0, ghostSize*0.5) * vec3(0.5,0.8,1.0) * 0.01;\n  float bloom = exp(-length(uv - sunUV) * 28.0) * 0.25;\n  flare += bloom * vec3(1.0,0.9,0.8);\n  flare *= uSunVis * u_ghostIntensity;\n  vec3 halo = vec3(1.0,0.98,0.95) * (exp(-length(uv - sunUV)*12.0) * 0.15 * uSunVis * u_haloIntensity);\n  vec3 bloomSample = min(texture2D(tDiffuse, sunUV).rgb, vec3(4.0));\n  vec3 bloomEffect = bloomSample * (exp(-length(uv - sunUV)*15.0) * uSunVis * u_bloomIntensity);\n  color.rgb = min(color.rgb + flare + halo + bloomEffect, vec3(60000.0));\n  gl_FragColor = color;\n}\n", "agx": "uniform sampler2D tDiffuse;\nuniform float uExposure;\nuniform float uMix;\nvarying vec2 vUv;\nconst mat3 AGX_IN = mat3(\n  0.842479062253094, 0.0423282422610123, 0.0423756549057051,\n  0.0784335999999992, 0.878468636469772, 0.0784336,\n  0.0792237451477643, 0.0791661274605434, 0.879142973793104);\nconst mat3 AGX_OUT = mat3(\n  1.19687900512017, -0.0528968517574562, -0.0529716355144438,\n  -0.0980208811401368, 1.15190312990417, -0.0980434501171241,\n  -0.0990297440797205, -0.0989611768448433, 1.15107367264116);\nvec3 agx(vec3 c){\n  c = AGX_IN * max(c * uExposure, vec3(0.0));\n  c = log2(max(c, vec3(1e-10)));\n  c = clamp((c + 12.47393) / 17.75186, 0.0, 1.0);\n  c = AGX_OUT * c;\n  return clamp(pow(max(c, vec3(0.0)), vec3(2.2)), 0.0, 1.0);\n}\nvoid main(){\n  vec4 src = texture2D(tDiffuse, vUv);\n  gl_FragColor = vec4(mix(src.rgb, agx(src.rgb), uMix), src.a);\n}\n", "finish": "uniform sampler2D tDiffuse;\nuniform vec2 uRes;\nuniform float uVignette;\nuniform float uGrain;\nuniform float uTime;\nvarying vec2 vUv;\nvoid main(){\n  vec4 s = texture2D(tDiffuse, vUv);\n  vec2 q = vUv - 0.5;\n  float v = 1.0 - uVignette*dot(q,q)*1.6;\n  float g = (fract(sin(dot(vUv*uRes + uTime*13.0, vec2(12.9898,78.233)))*43758.5453)-0.5)*uGrain;\n  gl_FragColor = vec4(max(s.rgb*v + g, 0.0), s.a);\n}\n"};
+var SH={"vertex": "varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }", "atmosphere": "uniform sampler2D tDiffuse;\nuniform vec2 uRes;\nuniform vec3 uCamPos;\nuniform vec3 uSunDir;\nuniform vec3 uCamRight;\nuniform vec3 uCamUp;\nuniform vec3 uCamForward;\nuniform float uTanHalf;\nuniform float uAspect;\nuniform float uR;\nuniform float uAtmoTop;\nuniform float uDay;\nuniform float uTime;\nvarying vec2 vUv;\n\nvec3 viewDir(vec2 uv){\n  vec2 p = uv*2.0 - 1.0;\n  return normalize(uCamForward + uCamRight*p.x*uTanHalf*uAspect + uCamUp*p.y*uTanHalf);\n}\nvec2 sphereHit(vec3 ro, vec3 rd, float rad){\n  float b = dot(ro, rd), c = dot(ro, ro) - rad*rad, h = b*b - c;\n  if(h < 0.0) return vec2(-1.0, -1.0);\n  h = sqrt(h); return vec2(-b-h, -b+h);\n}\nfloat hash13(vec3 p){\n  p = fract(p*0.3183099 + 0.1);\n  p *= 17.0;\n  return fract(p.x*p.y*p.z*(p.x+p.y+p.z));\n}\nfloat noise3(vec3 p){\n  vec3 i = floor(p), f = fract(p);\n  f = f*f*(3.0-2.0*f);\n  return mix(mix(mix(hash13(i+vec3(0,0,0)),hash13(i+vec3(1,0,0)),f.x),\n                 mix(hash13(i+vec3(0,1,0)),hash13(i+vec3(1,1,0)),f.x),f.y),\n             mix(mix(hash13(i+vec3(0,0,1)),hash13(i+vec3(1,0,1)),f.x),\n                 mix(hash13(i+vec3(0,1,1)),hash13(i+vec3(1,1,1)),f.x),f.y),f.z);\n}\nfloat fbm(vec3 p){\n  return 0.55*noise3(p) + 0.30*noise3(p*2.03) + 0.15*noise3(p*4.11);\n}\nuniform float uScatter;\nuniform float uAerial;\n\nvoid main(){\n  vec4 src = texture2D(tDiffuse, vUv);\n  vec3 ro = uCamPos, rd = viewDir(vUv);\n  vec2 e = sphereHit(ro, rd, uR);\n  float planet = e.x > 0.0 ? 1.0 : 0.0;\n  float skyAmount = 1.0 - planet;\n  float mu = dot(rd, uSunDir);\n  float rayleigh = 0.75*(1.0 + mu*mu);\n  float sunGlow = pow(max(mu,0.0), 6.0);\n  vec3 up = normalize(ro);\n  float limb = clamp(1.0 - abs(dot(rd, up)), 0.0, 1.0);\n\n  vec3 daySky = vec3(0.24, 0.50, 0.95);\n  vec3 twSky  = vec3(1.00, 0.46, 0.20);\n  vec3 nightSky = vec3(0.015, 0.025, 0.055);\n  vec3 sky = mix(nightSky, daySky, uDay);\n  sky = mix(sky, twSky, (1.0-uDay)*sunGlow*0.85);\n  float strength = (0.20 + 0.80*limb)*(0.35 + 0.65*rayleigh);\n  vec3 scatter = sky*strength*uScatter;\n\n  float starFade = mix(1.0, 0.22, uDay);\n  /* 星球本体完全保留原色，只在掠射边缘叠一层薄大气，避免\"玻璃球/透明\"观感 */\n  float rim = pow(clamp(1.0 - abs(dot(rd, normalize(ro + rd*max(e.x,0.0)))), 0.0, 1.0), 3.0);\n  vec3 col = src.rgb*mix(starFade, 1.0, planet) + scatter*skyAmount*0.9;\n  if(e.x > 0.0) col += sky*rim*0.42*uAerial*(0.30 + 0.70*uDay);\n  gl_FragColor = vec4(col, src.a);\n}\n", "clouds": "uniform sampler2D tDiffuse;\nuniform vec2 uRes;\nuniform vec3 uCamPos;\nuniform vec3 uSunDir;\nuniform vec3 uCamRight;\nuniform vec3 uCamUp;\nuniform vec3 uCamForward;\nuniform float uTanHalf;\nuniform float uAspect;\nuniform float uR;\nuniform float uAtmoTop;\nuniform float uDay;\nuniform float uTime;\nvarying vec2 vUv;\n\nvec3 viewDir(vec2 uv){\n  vec2 p = uv*2.0 - 1.0;\n  return normalize(uCamForward + uCamRight*p.x*uTanHalf*uAspect + uCamUp*p.y*uTanHalf);\n}\nvec2 sphereHit(vec3 ro, vec3 rd, float rad){\n  float b = dot(ro, rd), c = dot(ro, ro) - rad*rad, h = b*b - c;\n  if(h < 0.0) return vec2(-1.0, -1.0);\n  h = sqrt(h); return vec2(-b-h, -b+h);\n}\nfloat hash13(vec3 p){\n  p = fract(p*0.3183099 + 0.1);\n  p *= 17.0;\n  return fract(p.x*p.y*p.z*(p.x+p.y+p.z));\n}\nfloat noise3(vec3 p){\n  vec3 i = floor(p), f = fract(p);\n  f = f*f*(3.0-2.0*f);\n  return mix(mix(mix(hash13(i+vec3(0,0,0)),hash13(i+vec3(1,0,0)),f.x),\n                 mix(hash13(i+vec3(0,1,0)),hash13(i+vec3(1,1,0)),f.x),f.y),\n             mix(mix(hash13(i+vec3(0,0,1)),hash13(i+vec3(1,0,1)),f.x),\n                 mix(hash13(i+vec3(0,1,1)),hash13(i+vec3(1,1,1)),f.x),f.y),f.z);\n}\nfloat fbm(vec3 p){\n  return 0.55*noise3(p) + 0.30*noise3(p*2.03) + 0.15*noise3(p*4.11);\n}\nuniform float uCloudBot;\nuniform float uCloudTop;\nuniform float uCloudAmount;\nuniform float uCloudSteps;\n\nvoid main(){\n  vec4 src = texture2D(tDiffuse, vUv);\n  vec3 ro = uCamPos, rd = viewDir(vUv);\n  vec2 e = sphereHit(ro, rd, uR);\n  vec2 ct = sphereHit(ro, rd, uCloudTop);\n  vec2 cb = sphereHit(ro, rd, uCloudBot);\n  float tEnter = max(ct.x, 0.0);\n  float tExit = ct.y;\n  if(cb.y > 0.0) tExit = min(tExit, cb.y);\n  if(e.x > 0.0) tExit = min(tExit, e.x);\n  if(tExit <= tEnter || uCloudAmount < 0.001){ gl_FragColor = src; return; }\n\n  int steps = int(uCloudSteps);\n  float dt = (tExit - tEnter)/float(steps);\n  vec3 drift = vec3(uTime*0.0035, 0.0, uTime*0.0018);\n  vec3 acc = vec3(0.0);\n  float trans = 1.0;\n  vec3 lit = mix(vec3(0.34,0.41,0.55), vec3(1.0,0.97,0.90), 0.35+0.65*uDay);\n  vec3 warm = vec3(1.0,0.62,0.34);\n  float mu = dot(rd, uSunDir);\n\n  for(int i=0;i<16;i++){\n    if(i >= steps) break;\n    vec3 p = ro + rd*(tEnter + (float(i)+0.5)*dt);\n    float hs = clamp((length(p) - uCloudBot)/(uCloudTop-uCloudBot), 0.0, 1.0);\n    float shape = sin(3.14159265*hs);\n    float n = fbm(p/92000.0 + drift);\n    float d = clamp((n - 0.50)*3.4, 0.0, 1.0)*shape*uCloudAmount;\n    vec3 pl = p + uSunDir*52000.0;\n    float nl = fbm(pl/92000.0 + drift);\n    float sh = clamp(0.42 + 0.58*(n-nl)*2.0, 0.0, 1.0);\n    float al = clamp(d*dt/110000.0, 0.0, 0.42);\n    vec3 c = lit*(0.30+0.70*sh) + warm*pow(max(mu,0.0),6.0)*(1.0-uDay)*0.35;\n    acc += trans*al*c;\n    trans *= (1.0-al);\n  }\n  vec3 col = src.rgb*trans + acc;\n  gl_FragColor = vec4(col, src.a);\n}\n", "godrays": "uniform sampler2D tDiffuse;\nuniform vec2 uSunUV;\nuniform float uSunVis;\nuniform float uGodrays;\nvarying vec2 vUv;\nvoid main(){\n  vec4 src = texture2D(tDiffuse, vUv);\n  if(uSunVis < 0.01 || uGodrays < 0.001){ gl_FragColor = src; return; }\n  vec2 dir = (uSunUV - vUv)*0.62;\n  float decay = 1.0, w = 0.0;\n  vec3 acc = vec3(0.0);\n  for(int i=0;i<12;i++){\n    vec2 uv = clamp(vUv + dir*(float(i)/12.0), 0.0, 1.0);\n    vec3 s = texture2D(tDiffuse, uv).rgb;\n    float lum = dot(s, vec3(0.2126,0.7152,0.0722));\n    acc += vec3(1.0,0.86,0.66)*max(lum-0.42,0.0)*decay;\n    w += decay; decay *= 0.88;\n  }\n  gl_FragColor = vec4(src.rgb + acc/max(w,0.001)*uGodrays*0.42, src.a);\n}\n", "lens": "uniform sampler2D tDiffuse;\nuniform vec2 uSunUV;\nuniform float uSunVis;\nuniform float u_bloomIntensity;\nuniform float u_ghostIntensity;\nuniform float u_haloIntensity;\nvarying vec2 vUv;\n\nfloat getGhost(vec2 uv, vec2 sunUV, float offset, float size) {\n  vec2 center = vec2(0.5);\n  vec2 sunToCenter = center - sunUV;\n  vec2 ghostPos = center + sunToCenter * offset;\n  float dist = length(uv - ghostPos);\n  return exp(-dist * dist * size);\n}\nvoid main(){\n  vec4 color = texture2D(tDiffuse, vUv);\n  vec2 uv = vUv;\n  vec2 sunUV = uSunUV;\n  bool sunInScreen = sunUV.x >= 0.0 && sunUV.x <= 1.0 && sunUV.y >= 0.0 && sunUV.y <= 1.0;\n  if(!sunInScreen || uSunVis < 0.01){ gl_FragColor = color; return; }\n  float ghostSize = 650.0;\n  vec3 flare = vec3(0.0);\n  flare += getGhost(uv, sunUV, -5.0, ghostSize*0.5) * vec3(0.8,0.8,1.0) * 0.012;\n  flare += getGhost(uv, sunUV, -1.5, ghostSize) * vec3(1.0,0.8,0.4) * 0.02;\n  flare += getGhost(uv, sunUV, -0.4, ghostSize) * vec3(0.9,1.0,0.8) * 0.02;\n  flare += getGhost(uv, sunUV, -0.2, ghostSize) * vec3(1.0,0.8,0.4) * 0.025;\n  flare += getGhost(uv, sunUV, -0.1, ghostSize) * vec3(0.9,0.7,0.7) * 0.025;\n  flare += getGhost(uv, sunUV,  0.7, ghostSize) * vec3(0.5,1.0,0.4) * 0.015;\n  flare += getGhost(uv, sunUV,  1.0, ghostSize) * vec3(0.5,0.5,0.5) * 0.02;\n  flare += getGhost(uv, sunUV,  2.5, ghostSize) * vec3(1.0,1.0,0.6) * 0.02;\n  flare += getGhost(uv, sunUV, 10.0, ghostSize*0.5) * vec3(0.5,0.8,1.0) * 0.01;\n  float bloom = exp(-length(uv - sunUV) * 28.0) * 0.25;\n  flare += bloom * vec3(1.0,0.9,0.8);\n  flare *= uSunVis * u_ghostIntensity;\n  vec3 halo = vec3(1.0,0.98,0.95) * (exp(-length(uv - sunUV)*12.0) * 0.15 * uSunVis * u_haloIntensity);\n  vec3 bloomSample = min(texture2D(tDiffuse, sunUV).rgb, vec3(4.0));\n  vec3 bloomEffect = bloomSample * (exp(-length(uv - sunUV)*15.0) * uSunVis * u_bloomIntensity);\n  color.rgb = min(color.rgb + flare + halo + bloomEffect, vec3(60000.0));\n  gl_FragColor = color;\n}\n", "agx": "uniform sampler2D tDiffuse;\nuniform float uExposure;\nuniform float uMix;\nvarying vec2 vUv;\nconst mat3 AGX_IN = mat3(\n  0.842479062253094, 0.0423282422610123, 0.0423756549057051,\n  0.0784335999999992, 0.878468636469772, 0.0784336,\n  0.0792237451477643, 0.0791661274605434, 0.879142973793104);\nconst mat3 AGX_OUT = mat3(\n  1.19687900512017, -0.0528968517574562, -0.0529716355144438,\n  -0.0980208811401368, 1.15190312990417, -0.0980434501171241,\n  -0.0990297440797205, -0.0989611768448433, 1.15107367264116);\nvec3 agx(vec3 c){\n  c = AGX_IN * max(c * uExposure, vec3(0.0));\n  c = log2(max(c, vec3(1e-10)));\n  c = clamp((c + 12.47393) / 17.75186, 0.0, 1.0);\n  c = AGX_OUT * c;\n  return clamp(pow(max(c, vec3(0.0)), vec3(2.2)), 0.0, 1.0);\n}\nvoid main(){\n  vec4 src = texture2D(tDiffuse, vUv);\n  gl_FragColor = vec4(mix(src.rgb, agx(src.rgb), uMix), src.a);\n}\n", "finish": "uniform sampler2D tDiffuse;\nuniform vec2 uRes;\nuniform float uVignette;\nuniform float uGrain;\nuniform float uTime;\nvarying vec2 vUv;\nvoid main(){\n  vec4 s = texture2D(tDiffuse, vUv);\n  vec2 q = vUv - 0.5;\n  float v = 1.0 - uVignette*dot(q,q)*1.6;\n  float g = (fract(sin(dot(vUv*uRes + uTime*13.0, vec2(12.9898,78.233)))*43758.5453)-0.5)*uGrain;\n  gl_FragColor = vec4(max(s.rgb*v + g, 0.0), s.a);\n}\n"};
 var qs=new URLSearchParams(location.search);
 var NO_VIS=qs.has('novis');
+var FULL_VIS=!qs.has('lightvis'); /* 默认：完整社区画面增强链；?lightvis=1 可回轻量档 */
 var NO_SHADOW=qs.has('noshadow');
 var FULL=qs.has('full');
 var Q=qs.get('q')||(HW.lowEnd?'low':'mid');
@@ -268,7 +269,7 @@ var CFG={
 var CFG_CASCADES=Number(qs.get('cascades'))||0;
 if(FULL){ CFG.cascades=4; CFG.shadowMapSize=4096; }
 
-/* 完整画面增强配置 */
+/* 社区画面增强配置（默认完整链，?lightvis=1 回轻量档） */
 var VIS_CFG={
   enabled:true,
   stage:{atmosphere:true,clouds:true,godrays:true,lens:true,agx:true,finish:true},
@@ -286,34 +287,6 @@ var sunDir=new THREE.Vector3(1,0,0), camPos=new THREE.Vector3();
 var sunUV=new THREE.Vector2(0.5,0.5), sunVis=0;
 var frameErr=0,selfChecked=false,simHours=0;
 
-/* ---- 程序化全球底图：零网络依赖，首帧就有画面 ---- */
-function proceduralTexture(){
-  var cv=document.createElement('canvas');cv.width=1024;cv.height=512;
-  var g=cv.getContext('2d');
-  var grd=g.createLinearGradient(0,0,0,512);
-  grd.addColorStop(0,'#0b2740');grd.addColorStop(0.5,'#103a5c');grd.addColorStop(1,'#0b2740');
-  g.fillStyle=grd;g.fillRect(0,0,1024,512);
-  var land=[
-    [[-168,66],[-140,70],[-125,50],[-105,30],[-95,18],[-82,25],[-80,8],[-60,10],[-50,-5],[-35,-15],[-45,-30],[-70,-55],[-75,-45],[-90,-20],[-105,20],[-130,50],[-168,66]],
-    [[-10,36],[10,44],[30,60],[60,70],[100,72],[140,60],[160,55],[140,35],[120,20],[105,5],[90,22],[70,25],[50,12],[35,30],[20,32],[10,36]],
-    [[110,-12],[150,-12],[155,-35],[130,-42],[113,-25],[110,-12]],
-    [[-52,60],[-20,82],[20,80],[30,60],[-10,60],[-52,60]],
-    [[-180,-70],[180,-70],[180,-88],[-180,-88],[-180,-70]]
-  ];
-  g.fillStyle='#2f6b46';g.strokeStyle='#7fae7a';g.lineWidth=1.5;
-  land.forEach(function(poly){
-    g.beginPath();
-    poly.forEach(function(p,i){
-      var x=(p[0]+180)/360*1024,y=(90-p[1])/180*512;
-      if(i===0)g.moveTo(x,y);else g.lineTo(x,y);
-    });
-    g.closePath();g.fill();g.stroke();
-  });
-  g.strokeStyle='rgba(180,215,235,0.13)';g.lineWidth=1;
-  for(var lon=-180;lon<=180;lon+=30){var x=(lon+180)/360*1024;g.beginPath();g.moveTo(x,0);g.lineTo(x,512);g.stroke();}
-  for(var lat=-60;lat<=60;lat+=30){var y=(90-lat)/180*512;g.beginPath();g.moveTo(0,y);g.lineTo(1024,y);g.stroke();}
-  var t=new THREE.CanvasTexture(cv);t.colorSpace=THREE.SRGBColorSpace;return t;
-}
 function earthGeometry(segX,segY){
   var pos=[],uv=[],idx=[];
   for(var j=0;j<=segY;j++){
@@ -391,7 +364,11 @@ function makeShadows(mat){
   }
 }
 
-/* ---- 完整画面增强：六阶段单链 ---- */
+/* ---- 社区画面增强：单条 EffectComposer 链 ----
+   默认完整链：大气散射 / 体积云 raymarch / 体积日光 / LensFlareBloom /
+   AgX 色调映射 / 暗角颗粒，共 6 个社区阶段。
+   ?lightvis=1 可退回轻量档（仅光晕 + AgX）。
+   两档共用同一条链、同一套 uniform 喂参，不叠第二个库、不抢顺序。 */
 function makeComposer(){
   composer=new EffectComposer(renderer);
   composer.addPass(new RenderPass(scene,camera));
@@ -410,19 +387,20 @@ function makeComposer(){
       uCamForward:new THREE.Vector3(0,0,-1),uTanHalf:0.577,uAspect:1.0,
       uR:R,uAtmoTop:ATMO,uDay:1.0,uTime:0.0};
   }
-  add('atmosphere',SH.atmosphere,Object.assign(common(),{uScatter:1.0,uAerial:0.7}));
-  add('clouds',SH.clouds,Object.assign(common(),{
-    uCloudBot:CLOUD_BOT,uCloudTop:CLOUD_TOP,uCloudAmount:1.0,uCloudSteps:10.0}));
-  add('godrays',SH.godrays,{uSunUV:new THREE.Vector2(0.5,0.5),uSunVis:0,uGodrays:0.8});
+  if(FULL_VIS){
+    add('atmosphere',SH.atmosphere,Object.assign(common(),{uScatter:1.0,uAerial:0.7}));
+    add('clouds',SH.clouds,Object.assign(common(),{
+      uCloudBot:CLOUD_BOT,uCloudTop:CLOUD_TOP,uCloudAmount:1.0,uCloudSteps:10.0}));
+    add('godrays',SH.godrays,{uSunUV:new THREE.Vector2(0.5,0.5),uSunVis:0,uGodrays:0.8});
+  }
   add('lens',SH.lens,{uSunUV:new THREE.Vector2(0.5,0.5),uSunVis:0,
     u_bloomIntensity:0.05,u_ghostIntensity:1.1,u_haloIntensity:0.2});
   add('agx',SH.agx,{uExposure:1.0,uMix:0.35});
-  add('finish',SH.finish,{uRes:new THREE.Vector2(innerWidth,innerHeight),
+  if(FULL_VIS) add('finish',SH.finish,{uRes:new THREE.Vector2(innerWidth,innerHeight),
     uVignette:0.35,uGrain:0.012,uTime:0.0});
-  var got=Object.keys(passes);
-  log('画面增强（社区）: 完整单链已建立（'+composer.passes.length+' 趟）：'+
-    '场景 → '+got.join(' → '));
-  log('画面增强（社区）: 大气散射 / 体积云 raymarch / 体积日光 / 镜头光晕 / AgX / 暗角颗粒，全部内联自包含');
+  log('画面增强（社区）: '+(FULL_VIS?'完整链':'轻量档')+'已建立（'+composer.passes.length+' 趟）：场景 → '+
+    Object.keys(passes).join(' → '));
+  log('画面增强（社区）: LensFlareBloom + AgX 色调映射，随原生时钟昼夜曝光联动');
   log('画面增强（社区）: 不拉 30MB LUT，不引第二套引擎，不挂 geoblocks 风格滤镜');
   syncVis();
 }
@@ -447,27 +425,36 @@ function buildGui(){
   if(NO_VIS) return;
   try{
     styleGui=new GUI({name:'画面增强'});
-    var f=styleGui.addFolder('完整画面增强（社区）');
-    f.add(VIS_CFG,'enabled').name('总开关').onChange(syncVis);
-    f.add(VIS_CFG,'scatter',0,3,0.01).name('大气散射').onChange(syncVis);
-    f.add(VIS_CFG,'aerial',0,2,0.01).name('空中透视').onChange(syncVis);
-    f.add(VIS_CFG,'cloudAmount',0,2,0.01).name('云量').onChange(syncVis);
-    f.add(VIS_CFG,'cloudSteps',4,16,1).name('云采样步数').onChange(syncVis);
-    f.add(VIS_CFG,'godrays',0,3,0.01).name('体积日光').onChange(syncVis);
+    var f=styleGui.addFolder(FULL_VIS?'完整画面增强（社区）':'画面增强（社区）');
+    f.add(VIS_CFG,'enabled').name('启用增强').onChange(syncVis);
+    if(FULL_VIS){
+      f.add(VIS_CFG,'scatter',0,3,0.01).name('大气散射').onChange(syncVis);
+      f.add(VIS_CFG,'aerial',0,2,0.01).name('空中透视').onChange(syncVis);
+      f.add(VIS_CFG,'cloudAmount',0,2,0.01).name('云量').onChange(syncVis);
+      f.add(VIS_CFG,'cloudSteps',4,16,1).name('云采样步数').onChange(syncVis);
+      f.add(VIS_CFG,'godrays',0,3,0.01).name('体积日光').onChange(syncVis);
+    }
     f.add(VIS_CFG,'bloomIntensity',0,5,0.001).name('泛光强度').onChange(syncVis);
     f.add(VIS_CFG,'ghostIntensity',0,5,0.001).name('鬼影强度').onChange(syncVis);
     f.add(VIS_CFG,'haloIntensity',0,5,0.001).name('光环强度').onChange(syncVis);
+    f.add(VIS_CFG,'agx').name('AgX色调映射').onChange(syncVis);
     f.add(VIS_CFG,'agxMix',0,1,0.01).name('AgX混合').onChange(syncVis);
-    f.add(VIS_CFG,'vignette',0,1,0.01).name('暗角').onChange(syncVis);
-    f.add(VIS_CFG,'grain',0,0.08,0.001).name('颗粒').onChange(syncVis);
+    f.add(VIS_CFG,'autoExposure').name('昼夜曝光').onChange(syncVis);
+    if(FULL_VIS){
+      f.add(VIS_CFG,'vignette',0,1,0.01).name('暗角').onChange(syncVis);
+      f.add(VIS_CFG,'grain',0,0.08,0.001).name('颗粒').onChange(syncVis);
+    }
     f.close();
-    var s=styleGui.addFolder('阶段开关');
-    Object.keys(VIS_CFG.stage).forEach(function(k){
-      s.add(VIS_CFG.stage,k).name(({atmosphere:'大气散射',clouds:'体积云',godrays:'体积日光',
-        lens:'镜头光晕',agx:'AgX',finish:'暗角颗粒'})[k]).onChange(syncVis);
-    });
-    s.close();
-    log('画面增强（社区）: 配置面板已启用（点标题展开，竖屏默认折叠）');
+    if(FULL_VIS){
+      var sf=styleGui.addFolder('阶段开关');
+      Object.keys(VIS_CFG.stage).forEach(function(k){
+        if(!passes[k]) return;
+        sf.add(VIS_CFG.stage,k).name(({atmosphere:'大气散射',clouds:'体积云',godrays:'体积日光',
+          lens:'镜头光晕',agx:'AgX',finish:'暗角颗粒'})[k]).onChange(syncVis);
+      });
+      sf.close();
+    }
+    log('画面增强（社区）: 配置面板已启用（'+(FULL_VIS?'完整链':'轻量档 7 项')+'，竖屏默认折叠）');
   }catch(e){ log('画面增强（社区）: 面板未加载（'+e.message+'），效果仍生效'); }
 }
 
@@ -520,7 +507,7 @@ async function loadTiles(style){
         if(probe){ amapBase={style:st,tpl:cands[i],first:probe}; break; }
       }
       if(!amapBase){
-        log('底图 : 高德瓦片不可达（已试 '+cands.length+' 个域名），保留程序化底图');
+        log('底图 : 高德瓦片不可达（已试 '+cands.length+' 个域名），保留不透明纯色球');
         return;
       }
       var host=(/https?:\/\/([^/]+)/.exec(amapBase.tpl)||[])[1]||'高德';
@@ -537,7 +524,7 @@ async function loadTiles(style){
       });
     }));
     if(ok<n*n*0.6){
-      log('底图 : 高德瓦片自检失败（'+ok+'/16 格），保留程序化底图');
+      log('底图 : 高德瓦片自检失败（'+ok+'/16 格），保留不透明纯色球');
       return;
     }
     /* 墨卡托 v → 等距圆柱纬度，逐行取样 */
@@ -550,10 +537,12 @@ async function loadTiles(style){
       try{ ctx.drawImage(merc,0,sy,W,1,0,row,cv.width,1); }catch(e){}
     }
     var t=new THREE.CanvasTexture(cv);t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=4;
-    earthMat.map=t;earthMat.emissiveMap=t;earthMat.needsUpdate=true;
+    earthMat.map=t;earthMat.emissiveMap=t;
+    earthMat.emissive.set(0xffffff);   /* 夜面显示真实瓦片细节，而非纯色球底色 */
+    earthMat.needsUpdate=true;
     if(csm) csm.setupMaterial(earthMat);
     log('底图 : 高德'+(st===8?'道路图':'卫星影像')+'已加载（'+ok+'/16 格，墨卡托→等距圆柱 '+cv.width+'×'+cv.height+'）');
-  }catch(e){ log('底图 : 高德瓦片拼图跳过（'+e.message+'），保留程序化底图'); }
+  }catch(e){ log('底图 : 高德瓦片拼图跳过（'+e.message+'），保留不透明纯色球'); }
   finally{ tileBusy=false; }
 }
 
@@ -570,10 +559,10 @@ function makeScene(){
   scene=new THREE.Scene();
   camera=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,100,5e9);
   makeStars();
-  var baseMap=proceduralTexture();
-  earthMat=new THREE.MeshStandardMaterial({map:baseMap,emissiveMap:baseMap,
-    emissive:new THREE.Color(0xffffff),emissiveIntensity:0.32,
-    roughness:1,metalness:0});
+  /* 无程序化底图：地球初始是不透明纯色球，只有高德瓦片到位才贴真实影像 */
+  earthMat=new THREE.MeshStandardMaterial({color:0x1b4f74,
+    emissive:new THREE.Color(0x0d2740),emissiveIntensity:0.55,
+    roughness:1,metalness:0,transparent:false,opacity:1,depthWrite:true});
   earth=new THREE.Mesh(earthGeometry(96,48),earthMat);
   earth.castShadow=!NO_SHADOW;earth.receiveShadow=!NO_SHADOW;
   scene.add(earth);
@@ -701,7 +690,7 @@ function syncThree(now){
     if(composer) composer.render(); else renderer.render(scene,camera);
     if(!selfChecked){
       selfChecked=true;
-      log('画布自检 : 完整增强链首帧已出图 / 相机距地心 '+Math.round(pr)+' 米 / 时钟来源 '+
+      log('画布自检 : 社区画面增强首帧已出图 / 相机距地心 '+Math.round(pr)+' 米 / 时钟来源 '+
         (usingCesium?'Cesium 原生':'内置天文回退'));
       log('画布自检 : 阶段数 '+Object.keys(passes).length+' / 云采样 '+VIS_CFG.cloudSteps+' 步 / 画质档 '+Q);
     }
@@ -723,8 +712,9 @@ window.__VIS={cfg:VIS_CFG,sync:syncVis,loadTiles:loadTiles,
 function start(){
   try{ makeScene(); }
   catch(e){ console.error('[三维地球] three.js 场景创建失败：'+e.message); return; }
-  log('画面 : three.js 单层输出；完整社区画面增强挂在同一条 EffectComposer 链上');
-  log('底图 : 请求高德在线瓦片（style '+AMAP_STYLE+'），失败自动保留程序化底图');
+  log('画面 : three.js 单层输出；社区画面增强挂在同一条 EffectComposer 链上'+
+    (FULL_VIS?'（完整链）':'（轻量档）'));
+  log('底图 : 请求高德在线瓦片（style '+AMAP_STYLE+'），失败自动保留不透明纯色球');
   loadTiles();
   (function tick(t){ requestAnimationFrame(tick); syncThree(t); })(Date.now());
 }
