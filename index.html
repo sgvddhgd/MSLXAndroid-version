@@ -5,12 +5,11 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>三维地球 · 社区光影（在线加载）</title>
 <link rel="stylesheet" href="https://unpkg.com/cesium@1.132.0/Build/Cesium/Widgets/widgets.css">
-<!-- 全部光影代码运行时从在线社区仓库加载，不在本页内联任何自写 shader -->
+<!-- 光影代码运行时从在线社区仓库加载，本页不内联任何自写 shader -->
 <script type="importmap">
 {
   "imports": {
-    "dat.gui": "https://cdn.jsdelivr.net/npm/dat.gui@0.7.9/build/dat.gui.module.js",
-    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+    "dat.gui": "https://cdn.jsdelivr.net/npm/dat.gui@0.7.9/build/dat.gui.module.js"
   }
 }
 </script>
@@ -25,22 +24,15 @@
 
 <script>
 /* ================================================================
-   单渲染管线：Cesium 原生画面 + 在线加载的社区「光影」
+   单渲染管线：Cesium 原生画面 + 在线社区「光影」（固定单链，无面板）
    ---------------------------------------------------------------
-   光影部分不含任何自写 shader：
-   1) LensFlareBloomStage —— 社区仓库 src/AtmosphereFromThreeGeospatial/
-      LensFlareBloomStage.js 的真实 ESM 模块，在线 import 后 init()；
-      createGUI() 生成社区原版 dat.gui 面板。
-   2) AgXToneMapping —— 社区 demo/main.js 在线 fetch 其源码，原样提取
-      AgX 阶段片段执行并挂到后处理链尾。
-   3) AtmospherePostProcess —— 社区 Bruneton 预计算大气（LUT + sky.glsl
-      全在线）。面板「光影方案」可在 大气 / 轻量 / 官方后期库 间实时切换。
-   4) dat.gui / three 通过 importmap 在线映射；画质档下拉也加进同一个
-      社区 GUI 实例，面板样式由 dat.gui 模块自带 CSS 注入。
-   5) 影像交还 Cesium 官方底图选择器：官方视图模型 + 必应 quadkey 瓦片
+   1) 光影 = 在线社区 LensFlareBloomStage.js + demo/main.js 的
+      AgXToneMapping 阶段；顺序 光晕 → AgX，无方案切换、无 GUI、
+      无 24MB LUT 资源、不写任何 fragmentShader。
+   2) 影像交还 Cesium 官方底图选择器：官方视图模型 + 必应 quadkey 瓦片
       （Cesium 自带 tileXYToQuadKey 生成），其余官方图源保持原生行为。
-      不叠 three.js 渲染、不叠第二套引擎、不写任何 fragmentShader。
-   在线模块不可达时如实记录日志，画面退回纯原生 Cesium，不伪造光影。
+      不叠 three.js 渲染、不叠第二套引擎。
+   在线模块不可达时如实记录日志，画面退回原生 Cesium，不伪造光影。
    ================================================================ */
 function log(s){ console.log('[三维地球] '+s); }
 addEventListener('unhandledrejection',function(e){
@@ -100,120 +92,48 @@ function findPlace(q){
   return null;
 }
 
-/* ---------- 3. 画质档与可调参数（仅参数，不含 shader） ---------- */
+/* ---------- 3. 渲染画质参数（仅数值，无面板、无 shader） ---------- */
 var QUALITY={low:{res:0.5,sse:4},mid:{res:0.75,sse:3},high:{res:1,sse:2}};
-var FX={q:/[?&]q=(low|mid|high)/.exec(location.search)?RegExp.$1:'low',
-  agxExposure:1.2,enable:!/[?&]novis=1/.test(location.search)};
-/* 只有一条光影链：社区 Bruneton 大气 → LensFlareBloom → AgX；
-   不做方案切换，避免 remove() 销毁阶段实例与重复下载资源。 */
-var community={lf:null,gui:null,agx:null,atmosphere:null,
-  atmPromise:null,loaded:false};
+var FX={q:/[?&]q=(low|mid|high)/.exec(location.search)?RegExp.$1:'high'};
 
-/* ---------- 4. 在线加载社区真实光影（只有一条链） ----------
-   AtmosphereFromThreeGeospatial（Bruneton 预计算大气 / 天空 / 太阳圆盘 /
-   随时间轴昼夜曝光，LUT + sky.glsl 全在线）→ LensFlareBloomStage →
-   demo/main.js 原版 AgXToneMapping。
-   全部来自在线社区模块，本页不写 fragmentShader，不做方案切换。 */
-var ATM_URL=GH+'src/AtmosphereFromThreeGeospatial/AtmospherePostProcess.js';
-async function ensureLf(){
-  if(community.lf)return;
-  var mod=await import(LF_URL);
-  var LF=mod.LensFlareBloomStage||(mod.default&&mod.default.LensFlareBloomStage);
-  if(!LF)throw new Error('模块无 LensFlareBloomStage 导出');
-  community.lf=new LF(viewer,{bloomIntensity:0.05,ghostIntensity:1.1,haloIntensity:0.2});
-  community.lf.init();                      // 社区模块自行 add 光晕阶段
-  log('光影（社区·在线）: LensFlareBloomStage 真实模块已加载（'+LF_URL.replace(GH,'')+'）');
-}
-async function ensureAgx(){
-  if(community.agx)return;
-  var r=await fetch(DEMO_URL);
-  if(!r.ok)throw new Error('HTTP '+r.status);
-  var src=await r.text();
-  var s=src.indexOf('const agxStage = new Cesium.PostProcessStage({');
-  var e2=src.indexOf('viewer.scene.postProcessStages.add(agxStage);',s);
-  if(s<0||e2<0)throw new Error('demo/main.js 中未找到 AgX 阶段片段');
-  var body=src.slice(s,e2)+'\nreturn agxStage;';
-  var stage=new Function('Cesium','viewer',body)(window.Cesium,viewer);
-  stage.uniforms.u_exposure=function(){return FX.agxExposure;};
-  community.agx=stage;                      // 由 buildChain() 挂到链尾
-  log('光影（社区·在线）: demo/main.js 原版 AgXToneMapping 阶段已就绪');
-}
-/* in-flight 缓存：24MB LUT 加载期间任何重复调用都共用同一个 Promise，
-   绝不二次请求、二次创建实例（这是之前「大气一直加载不完」的根因）。 */
-function ensureAtmosphere(){
-  if(community.atmosphere)return Promise.resolve(community.atmosphere);
-  if(community.atmPromise)return community.atmPromise;
-  community.atmPromise=(async function(){
-    var mod=await import(ATM_URL);
-    var A=mod.AtmospherePostProcess||
-      (typeof mod.default==='function'?mod.default:null);
-    if(!A)throw new Error('模块无 AtmospherePostProcess 导出');
-    var a=new A(viewer,{
-      assetsBaseUrl:GH+'src/AtmosphereFromThreeGeospatial/assets/',
-      shaderBaseUrl:GH+'src/AtmosphereFromThreeGeospatial/Shaders/'
-    });
-    a._autoAddStage=false;                  // 由 buildChain() 控制管线顺序
-    await a.init();                         // 在线 fetch 5 张 LUT + bruneton/sky GLSL
-    community.atmosphere=a;
-    if(a._gui){try{a._gui.destroy();a._gui=null;}catch(e){}}  // 保留单面板
-    log('光影（社区·在线）: Bruneton 大气阶段已加载（LUT + sky.glsl 全在线）');
-    return a;
-  })();
-  community.atmPromise['catch'](function(){community.atmPromise=null;});
-  return community.atmPromise;
-}
-function addStage(st){
-  if(!st)return;
-  try{viewer.scene.postProcessStages.add(st);st.enabled=true;}catch(e){}
-}
-/* 总开关只改 enabled，不 remove/add：Cesium 的 remove() 会销毁阶段实例，
-   复用被销毁的 stage 正是之前切换方案出 bug 的根源。 */
-function setStagesEnabled(v){
-  function on(st){if(st)try{st.enabled=v;}catch(e){}}
-  on(community.atmosphere&&community.atmosphere.stage);
-  on(community.lf&&community.lf.stage);
-  on(community.agx);
-}
-/* 一次性按序挂好三阶段：大气 → 光晕 → AgX。
-   无硬超时、无降级拆链；LUT 约 24MB，加载期间原生 Cesium 画面照常显示，
-   并周期性打印进度，资源就绪后一次性完成挂载。 */
-var chainBuilding=false;
-async function buildChain(){
-  if(chainBuilding||community.loaded)return;
-  chainBuilding=true;
-  var tick=setInterval(function(){
-    if(!community.loaded)log('光影 : 仍在在线加载 Bruneton 大气 LUT（约 24MB）…');
-  },8000);
+/* ---------- 4. 在线社区光影（删旧实现后重新加，固定单链） ----------
+   1) LensFlareBloomStage.js：社区真实 ESM 模块，在线 import 后 init()，
+      模块自行把光晕阶段 add 到 postProcessStages；不调用 createGUI()。
+   2) demo/main.js：在线 fetch 源码，原样提取 AgXToneMapping 阶段挂到链尾。
+   顺序 光晕 → AgX。无面板、无方案切换、无 remove/add、无超时降级、
+   无 24MB LUT，本页不写任何 fragmentShader。 */
+var FXCHAIN={lf:null,agx:null,loaded:false};
+async function loadCommunityFX(){
+  if(/[?&]novis=1/.test(location.search)){
+    log('光影 : ?novis=1，不加载在线光影');return;
+  }
   try{
-    await ensureAtmosphere();addStage(community.atmosphere.stage);
-    await ensureLf();                         // init() 自行 add 光晕，顺序在大气之后
-    await ensureAgx();addStage(community.agx);
-    community.loaded=true;
-    setStagesEnabled(FX.enable);
-    log('光影 : 社区光影加载完成（Bruneton Atmosphere → LensFlare → AgX），链长 '+
-      viewer.scene.postProcessStages.length);
-  }catch(e){
-    log('光影 : 在线加载失败：'+e.message+'（画面保持原生 Cesium，不伪造光影）');
-  }finally{clearInterval(tick);chainBuilding=false;}
-}
-async function loadCommunityOnline(){
-  /* 4.1 社区同款 dat.gui 面板（在线模块），立即出现，不等 LUT */
+    var mod=await import(LF_URL);
+    var LF=mod.LensFlareBloomStage||(mod.default&&mod.default.LensFlareBloomStage);
+    if(!LF)throw new Error('模块无 LensFlareBloomStage 导出');
+    var lf=new LF(viewer,{bloomIntensity:0.05,ghostIntensity:1.1,haloIntensity:0.2});
+    lf.init();                              // 社区模块自行 add，顺序在前
+    FXCHAIN.lf=lf;
+    log('光影 : 社区 LensFlareBloomStage 已在线加载');
+  }catch(e){log('光影 : 光晕在线加载失败：'+e.message);return;}
+
   try{
-    var dg=await import('dat.gui');
-    var gui=new dg.GUI({name:'光影'});community.gui=gui;
-    gui.add(FX,'q',{'低画质':'low','中画质':'mid','高画质':'high'})
-      .name('画质档').onChange(function(v){applyQuality(v);});
-    gui.add(FX,'agxExposure',0.2,4.0,0.01).name('曝光');
-    gui.add(FX,'enable').name('启用光影').onChange(function(v){
-      if(!v)setStagesEnabled(false);
-      else if(community.loaded)setStagesEnabled(true);
-      else buildChain();
-    });
-    log('社区面板 : dat.gui 同款 UI（画质档 / 曝光 / 启用光影）');
-  }catch(e){log('社区面板加载失败：'+e.message);}
-  /* 4.2 后台在线挂载唯一一条光影链，不阻塞面板与原生画面 */
-  if(FX.enable)buildChain();
-  else log('光影 : 总开关关闭（?novis=1），不加载在线光影资源');
+    var r=await fetch(DEMO_URL);
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    var src=await r.text();
+    var s=src.indexOf('const agxStage = new Cesium.PostProcessStage({');
+    var e2=src.indexOf('viewer.scene.postProcessStages.add(agxStage);',s);
+    if(s<0||e2<0)throw new Error('demo/main.js 中未找到 AgX 阶段片段');
+    var stage=new Function('Cesium','viewer',
+      src.slice(s,e2)+'\nreturn agxStage;')(window.Cesium,viewer);
+    viewer.scene.postProcessStages.add(stage);   // 链尾
+    FXCHAIN.agx=stage;
+    log('光影 : 社区 AgXToneMapping 已在线加载');
+  }catch(e){log('光影 : AgX 在线加载失败：'+e.message);return;}
+
+  FXCHAIN.loaded=true;
+  log('光影 : 社区光影就绪（LensFlareBloom → AgX），链长 '+
+    viewer.scene.postProcessStages.length);
 }
 
 /* ---------- 5. 影像源：交还 Cesium 官方底图选择器 ----------
@@ -366,8 +286,8 @@ function initCesium(){
     });
   }catch(e){}
 
-  /* 在线加载社区光影（唯一光影来源） */
-  loadCommunityOnline();
+  /* 在线加载社区光影（唯一光影来源，无面板） */
+  loadCommunityFX();
   log('Cesium 原生画面已出图，正在在线加载社区光影模块…');
 }
 
