@@ -37,8 +37,9 @@
       全在线）。面板「光影方案」可在 大气 / 轻量 / 官方后期库 间实时切换。
    4) dat.gui / three 通过 importmap 在线映射；画质档下拉也加进同一个
       社区 GUI 实例，面板样式由 dat.gui 模块自带 CSS 注入。
-   5) 影像瓦片在线取自必应地图 Bing Maps（quadkey 瓦片，Cesium 自带
-      tileXYToQuadKey 生成），不叠 three.js 渲染、不叠第二套引擎、不写任何 fragmentShader。
+   5) 影像交还 Cesium 官方底图选择器：官方视图模型 + 必应 quadkey 瓦片
+      （Cesium 自带 tileXYToQuadKey 生成），其余官方图源保持原生行为。
+      不叠 three.js 渲染、不叠第二套引擎、不写任何 fragmentShader。
    在线模块不可达时如实记录日志，画面退回纯原生 Cesium，不伪造光影。
    ================================================================ */
 function log(s){ console.log('[三维地球] '+s); }
@@ -101,21 +102,18 @@ function findPlace(q){
 
 /* ---------- 3. 画质档与可调参数（仅参数，不含 shader） ---------- */
 var QUALITY={low:{res:0.5,sse:4},mid:{res:0.75,sse:3},high:{res:1,sse:2}};
-var SCHEMES={'社区光影·大气(Bruneton)':'atmosphere','社区光影·轻量':'lite',
-  '官方后期库(Bloom/FXAA)':'official'};
 var FX={q:/[?&]q=(low|mid|high)/.exec(location.search)?RegExp.$1:'low',
-  scheme:/[?&]scheme=(atmosphere|lite|official)/.exec(location.search)?RegExp.$1:'atmosphere',
   agxExposure:1.2,enable:!/[?&]novis=1/.test(location.search)};
+/* 只有一条光影链：社区 Bruneton 大气 → LensFlareBloom → AgX；
+   不做方案切换，避免 remove() 销毁阶段实例与重复下载资源。 */
 var community={lf:null,gui:null,agx:null,atmosphere:null,
-  official:[],loaded:false,schemeCtrl:null};
+  atmPromise:null,loaded:false};
 
-/* ---------- 4. 在线加载社区真实光影（多方案可切换） ----------
-   atmosphere : 社区 AtmospherePostProcess.js（Bruneton 预计算大气 / 天空 /
-                太阳圆盘 / 随时间轴昼夜曝光）+ LensFlareBloom + AgX
-   lite       : 社区 LensFlareBloomStage.js + demo/main.js 的 AgX 阶段（全在线）
-   official   : Cesium 自带 PostProcessStageLibrary（Bloom / FXAA / LensFlare）
-   三档共用一条固定链，切换只改 enabled，不重建阶段、不重复下载资源。
-   所有光影代码均来自在线社区模块或 Cesium 自带库，本页不写 fragmentShader。 */
+/* ---------- 4. 在线加载社区真实光影（只有一条链） ----------
+   AtmosphereFromThreeGeospatial（Bruneton 预计算大气 / 天空 / 太阳圆盘 /
+   随时间轴昼夜曝光，LUT + sky.glsl 全在线）→ LensFlareBloomStage →
+   demo/main.js 原版 AgXToneMapping。
+   全部来自在线社区模块，本页不写 fragmentShader，不做方案切换。 */
 var ATM_URL=GH+'src/AtmosphereFromThreeGeospatial/AtmospherePostProcess.js';
 async function ensureLf(){
   if(community.lf)return;
@@ -124,7 +122,6 @@ async function ensureLf(){
   if(!LF)throw new Error('模块无 LensFlareBloomStage 导出');
   community.lf=new LF(viewer,{bloomIntensity:0.05,ghostIntensity:1.1,haloIntensity:0.2});
   community.lf.init();                      // 社区模块自行 add 光晕阶段
-  if(!community.gui){community.lf.createGUI();community.gui=community.lf._gui;}
   log('光影（社区·在线）: LensFlareBloomStage 真实模块已加载（'+LF_URL.replace(GH,'')+'）');
 }
 async function ensureAgx(){
@@ -138,189 +135,99 @@ async function ensureAgx(){
   var body=src.slice(s,e2)+'\nreturn agxStage;';
   var stage=new Function('Cesium','viewer',body)(window.Cesium,viewer);
   stage.uniforms.u_exposure=function(){return FX.agxExposure;};
-  community.agx=stage;                      // 由 attach() 统一按方案顺序挂载
+  community.agx=stage;                      // 由 buildChain() 挂到链尾
   log('光影（社区·在线）: demo/main.js 原版 AgXToneMapping 阶段已就绪');
 }
-async function ensureAtmosphere(){
-  if(community.atmosphere)return;
-  var mod=await import(ATM_URL);
-  var A=mod.AtmospherePostProcess||
-    (typeof mod.default==='function'?mod.default:null);
-  if(!A)throw new Error('模块无 AtmospherePostProcess 导出');
-  var a=new A(viewer,{
-    assetsBaseUrl:GH+'src/AtmosphereFromThreeGeospatial/assets/',
-    shaderBaseUrl:GH+'src/AtmosphereFromThreeGeospatial/Shaders/'
-  });
-  a._autoAddStage=false;                    // 由 attach() 控制管线顺序
-  await a.init();                           // 在线 fetch 4 张 LUT + bruneton/sky GLSL
-  community.atmosphere=a;
-  if(a._gui){try{a._gui.destroy();a._gui=null;}catch(e){}}  // 保留单面板
-  log('光影（社区·在线）: Bruneton 大气阶段已加载（LUT + sky.glsl 全在线）');
-}
-/* Cesium 的 postProcessStages.remove() 会「移除并销毁」阶段实例，
-   因此切换方案必须丢弃旧实例重建，不能复用被销毁的 stage。 */
-function detachAll(){
-  var sc=viewer.scene;
-  if(community.atmosphere){try{community.atmosphere.destroy();}catch(e){}
-    community.atmosphere=null;}
-  if(community.lf&&community.lf.stage){
-    try{if(sc.postProcessStages.contains(community.lf.stage))
-      sc.postProcessStages.remove(community.lf.stage);}catch(e){}}
-  community.lf=null;                       // 不调 destroy()：里面有社区 GUI
-  if(community.agx){
-    try{if(sc.postProcessStages.contains(community.agx))
-      sc.postProcessStages.remove(community.agx);}catch(e){}}
-  community.agx=null;
-  community.official.forEach(function(st){
-    try{sc.postProcessStages.remove(st);}catch(e){}});
-  community.official=[];
-  try{sc.postProcessStages.bloom.enabled=false;sc.postProcessStages.fxaa.enabled=false;}catch(e){}
+/* in-flight 缓存：24MB LUT 加载期间任何重复调用都共用同一个 Promise，
+   绝不二次请求、二次创建实例（这是之前「大气一直加载不完」的根因）。 */
+function ensureAtmosphere(){
+  if(community.atmosphere)return Promise.resolve(community.atmosphere);
+  if(community.atmPromise)return community.atmPromise;
+  community.atmPromise=(async function(){
+    var mod=await import(ATM_URL);
+    var A=mod.AtmospherePostProcess||
+      (typeof mod.default==='function'?mod.default:null);
+    if(!A)throw new Error('模块无 AtmospherePostProcess 导出');
+    var a=new A(viewer,{
+      assetsBaseUrl:GH+'src/AtmosphereFromThreeGeospatial/assets/',
+      shaderBaseUrl:GH+'src/AtmosphereFromThreeGeospatial/Shaders/'
+    });
+    a._autoAddStage=false;                  // 由 buildChain() 控制管线顺序
+    await a.init();                         // 在线 fetch 5 张 LUT + bruneton/sky GLSL
+    community.atmosphere=a;
+    if(a._gui){try{a._gui.destroy();a._gui=null;}catch(e){}}  // 保留单面板
+    log('光影（社区·在线）: Bruneton 大气阶段已加载（LUT + sky.glsl 全在线）');
+    return a;
+  })();
+  community.atmPromise['catch'](function(){community.atmPromise=null;});
+  return community.atmPromise;
 }
 function addStage(st){
   if(!st)return;
   try{viewer.scene.postProcessStages.add(st);st.enabled=true;}catch(e){}
 }
-/* 管线顺序固定为「大气 → 光晕 → AgX」，一次挂好，之后切换只改 enabled：
-   零重复下载、零 remove/add 竞态。Cesium 的 remove() 会销毁阶段实例，
-   故只有切到「完整管线」这种需要插入新阶段的方案才重建。 */
-var fixedBuilt=false,schemeSeq=0,schemeQueue=Promise.resolve();
-function requestScheme(name,quiet){
-  schemeQueue=schemeQueue.then(function(){return applyScheme(name,quiet);})
-    ['catch'](function(e){log('光影方案切换异常：'+e.message);});
-  return schemeQueue;
+/* 总开关只改 enabled，不 remove/add：Cesium 的 remove() 会销毁阶段实例，
+   复用被销毁的 stage 正是之前切换方案出 bug 的根源。 */
+function setStagesEnabled(v){
+  function on(st){if(st)try{st.enabled=v;}catch(e){}}
+  on(community.atmosphere&&community.atmosphere.stage);
+  on(community.lf&&community.lf.stage);
+  on(community.agx);
 }
-function waitFor(ms){
-  return new Promise(function(_,rej){
-    setTimeout(function(){rej(new Error('在线大气资源超时'));},ms);});
-}
-function setOn(st,v){if(st)try{st.enabled=v;}catch(e){}}
-function tailOn(v){
-  setOn(community.lf&&community.lf.stage,v);setOn(community.agx,v);
-}
-function officialOff(){
-  var sc=viewer.scene;
-  community.official.forEach(function(s){try{sc.postProcessStages.remove(s);}catch(e){}});
-  community.official=[];
-  try{sc.postProcessStages.bloom.enabled=false;
-    sc.postProcessStages.fxaa.enabled=false;}catch(e){}
-}
-async function buildFixedChain(){
-  if(fixedBuilt)return;
-  await ensureAtmosphere();addStage(community.atmosphere.stage);
-  await ensureLf();await ensureAgx();addStage(community.agx);
-  fixedBuilt=true;
-  log('光影（社区·在线）: 固定链就绪（Bruneton Atmosphere → LensFlare → AgX）');
-}
-var rebuilding=false,fixedTried=false;
-function rebuildWhenReady(){
-  if(rebuilding)return;rebuilding=true;
-  ensureAtmosphere().then(function(){
-    if(fixedBuilt||!FX.enable)return;
-    schemeQueue=schemeQueue.then(function(){
-      if(fixedBuilt)return;
-      detachAll();fixedBuilt=false;fixedTried=false;
-      return buildFixedChain();
-    }).then(function(){return applyScheme(FX.scheme,true);})
-      ['catch'](function(e){log('大气补挂失败：'+e.message);});
-  })['catch'](function(){});
-}
-async function restoreFixed(){
-  if(fixedBuilt)return true;
-  if(fixedTried)return false;                 // 已降级或等待中，切换时不再拆链
-  fixedTried=true;
-  try{await Promise.race([buildFixedChain(),waitFor(25000)]);return true;}
-  catch(e){
-    log('在线大气资源超时（LUT ≈ 24MB），先用社区轻量出图，资源就绪后自动补挂大气');
-    try{await ensureLf();await ensureAgx();addStage(community.agx);}catch(e2){}
-    rebuildWhenReady();
-    return false;
-  }
-}
-async function applyScheme(name,quiet){
-  var my=++schemeSeq;
-  FX.scheme=name;
-  if(!FX.enable){
-    officialOff();setOn(community.atmosphere&&community.atmosphere.stage,false);tailOn(false);
-    log('光影方案 : '+name+'（总开关关闭，未挂载）');return;
-  }
-  {
-    if(name==='atmosphere'&&!fixedBuilt){
-      detachAll();fixedBuilt=false;fixedTried=false;  // 把大气放回链首
-    }
-    if(name==='atmosphere')await restoreFixed();
-    if(my!==schemeSeq)return;
-    officialOff();
-    setOn(community.atmosphere&&community.atmosphere.stage,name==='atmosphere');
-    tailOn(name!=='official');
-    if(name==='official'){
-      try{
-        viewer.scene.postProcessStages.bloom.enabled=true;
-        viewer.scene.postProcessStages.fxaa.enabled=true;
-        var lf=Cesium.PostProcessStageLibrary.createLensFlareStage();
-        viewer.scene.postProcessStages.add(lf);community.official.push(lf);
-      }catch(e){log('官方镜头眩光阶段不可用：'+e.message);}
-      log('光影方案 : 官方后期库（Bloom + FXAA + LensFlare，Cesium 自带，不联网）');
-    }else if(name==='atmosphere'){
-      log('光影方案 : 社区大气（Bruneton Atmosphere → LensFlare → AgX）');
-    }else{
-      log('光影方案 : 社区轻量（在线 LensFlareBloom + 社区 AgX）');
-    }
-  }
-  if(my!==schemeSeq)return;
-  community.loaded=!!(community.atmosphere||community.lf||community.agx||
-    community.official.length);
-  if(!quiet)log('已就绪 : 光影方案 '+name+' / 后处理链长 '+viewer.scene.postProcessStages.length);
+/* 一次性按序挂好三阶段：大气 → 光晕 → AgX。
+   无硬超时、无降级拆链；LUT 约 24MB，加载期间原生 Cesium 画面照常显示，
+   并周期性打印进度，资源就绪后一次性完成挂载。 */
+var chainBuilding=false;
+async function buildChain(){
+  if(chainBuilding||community.loaded)return;
+  chainBuilding=true;
+  var tick=setInterval(function(){
+    if(!community.loaded)log('光影 : 仍在在线加载 Bruneton 大气 LUT（约 24MB）…');
+  },8000);
+  try{
+    await ensureAtmosphere();addStage(community.atmosphere.stage);
+    await ensureLf();                         // init() 自行 add 光晕，顺序在大气之后
+    await ensureAgx();addStage(community.agx);
+    community.loaded=true;
+    setStagesEnabled(FX.enable);
+    log('光影 : 社区光影加载完成（Bruneton Atmosphere → LensFlare → AgX），链长 '+
+      viewer.scene.postProcessStages.length);
+  }catch(e){
+    log('光影 : 在线加载失败：'+e.message+'（画面保持原生 Cesium，不伪造光影）');
+  }finally{clearInterval(tick);chainBuilding=false;}
 }
 async function loadCommunityOnline(){
-  /* 4.1 社区 dat.gui 面板（在线模块），控件只加一次 */
+  /* 4.1 社区同款 dat.gui 面板（在线模块），立即出现，不等 LUT */
   try{
-    if(FX.enable){
-      if(FX.scheme==='atmosphere')await restoreFixed();  // 默认大气：按序挂好固定链
-      else {try{await ensureLf();await ensureAgx();addStage(community.agx);}catch(e){}}
-    }
-    if(community.lf&&!community.gui){
-      community.lf.createGUI();community.gui=community.lf._gui;  // 社区原版面板
-    }
-    var gui=community.gui;
-    if(!gui){
-      var dg=await import('dat.gui');
-      gui=new dg.GUI();community.gui=gui;
-      log('社区面板 : 在线 dat.gui 面板已启用');
-    }
-    community.schemeCtrl=gui.add(FX,'scheme',SCHEMES).name('光影方案')
-      .onChange(function(v){requestScheme(v);});
+    var dg=await import('dat.gui');
+    var gui=new dg.GUI({name:'光影'});community.gui=gui;
     gui.add(FX,'q',{'低画质':'low','中画质':'mid','高画质':'high'})
       .name('画质档').onChange(function(v){applyQuality(v);});
     gui.add(FX,'agxExposure',0.2,4.0,0.01).name('曝光');
-    gui.add(FX,'enable').name('启用光影').onChange(function(){requestScheme(FX.scheme,true);});
+    gui.add(FX,'enable').name('启用光影').onChange(function(v){
+      if(!v)setStagesEnabled(false);
+      else if(community.loaded)setStagesEnabled(true);
+      else buildChain();
+    });
+    log('社区面板 : dat.gui 同款 UI（画质档 / 曝光 / 启用光影）');
   }catch(e){log('社区面板加载失败：'+e.message);}
-  /* 4.2 按默认方案在线挂载 */
-  await requestScheme(FX.scheme);
-  log('社区面板 : dat.gui 同款 UI（光影方案 / 画质档 / 曝光 / 启用光影）');
+  /* 4.2 后台在线挂载唯一一条光影链，不阻塞面板与原生画面 */
+  if(FX.enable)buildChain();
+  else log('光影 : 总开关关闭（?novis=1），不加载在线光影资源');
 }
 
-/* ---------- 5. 影像源：必应地图（Bing Maps）在线瓦片 ----------
-   Bing 使用 quadkey 而非 x/y/z：
-     https://ecn.t{s}.tiles.virtualearth.net/tiles/{style}{q}.jpeg?g=1
-     style: a=航空影像, h=航空影像带标注, r=道路图
-   quadkey 直接调用 Cesium 自带 BingMapsImageryProvider.tileXYToQuadKey，
-   通过 UrlTemplateImageryProvider 的 customTags 注入 {q}，不自写切图算法。
-   Bing 的 level 0 是 2×2 瓦片，故 tilingScheme 必须显式 2×2，否则层级错位。 */
-var TILE_SRC={
-  aerial:{name:'必应航空影像',style:'a',ext:'jpeg'},
-  labels:{name:'必应航空影像（带标注）',style:'h',ext:'jpeg'},
-  road:{name:'必应道路地图',style:'r',ext:'png'}
-};
-var currentTile='aerial';
-var bingReachable=null;
-function bingUrl(key){
-  var t=TILE_SRC[key]||TILE_SRC.aerial;
-  return 'https://ecn.t{s}.tiles.virtualearth.net/tiles/'+t.style+'{q}.'+t.ext+'?g=1';
-}
+/* ---------- 5. 影像源：交还 Cesium 官方底图选择器 ----------
+   用 Cesium.createDefaultImageryProviderViewModels() 生成官方视图模型，
+   只把前 3 个 Bing 项的 creationCommand 换成必应 quadkey 在线瓦片
+   （不依赖 ion），其余官方选项保持原生行为；影像层的增删切换全部由
+   官方 BaseLayerPicker 自行完成，本页不再拦截、不再 remap。
+   Bing 用 quadkey 而非 x/y/z：/tiles/{style}{q}.jpeg?g=1，
+   quadkey 由 Cesium 自带 tileXYToQuadKey 生成，level0 为 2×2。 */
+var BING_STYLE={aerial:{s:'a',ext:'jpeg'},labels:{s:'h',ext:'jpeg'},road:{s:'r',ext:'png'}};
 function tileProvider(key){
-  var t=TILE_SRC[key]||TILE_SRC.aerial;
+  var b=BING_STYLE[key]||BING_STYLE.aerial;
   return new Cesium.UrlTemplateImageryProvider({
-    url:bingUrl(key),
+    url:'https://ecn.t{s}.tiles.virtualearth.net/tiles/'+b.s+'{q}.'+b.ext+'?g=1',
     subdomains:['0','1','2','3'],
     customTags:{q:function(provider,x,y,level){
       return Cesium.BingMapsImageryProvider.tileXYToQuadKey(x,y,level);
@@ -330,37 +237,15 @@ function tileProvider(key){
     maximumLevel:19,
     credit:new Cesium.Credit('© Microsoft Bing Maps')});
 }
-function probeBing(cb){
-  if(bingReachable!==null){cb(bingReachable);return;}
-  var img=new Image(),done=false;
-  var finish=function(ok){
-    if(done)return;done=true;bingReachable=ok;cb(ok);
-  };
-  img.onload=function(){finish(true);};
-  img.onerror=function(){finish(false);};
-  img.src=bingUrl('aerial').replace('{s}','0').replace('{q}','0');
-  setTimeout(function(){finish(false);},6000);
-}
-function setTile(key){
-  currentTile=TILE_SRC[key]?key:'aerial';
-  probeBing(function(ok){
-    if(!ok){
-      try{viewer.imageryLayers.removeAll();}catch(e){}
-      log('影像 : 必应瓦片域名不可达，不发瓦片请求，保留不透明纯色球（换网络后刷新即可）');
-      return;
-    }
-    try{
-      viewer.imageryLayers.removeAll();
-      viewer.imageryLayers.addImageryProvider(tileProvider(currentTile));
-      log('影像 : '+TILE_SRC[currentTile].name+' 已在线挂载（ecn.t{s}.tiles.virtualearth.net / quadkey {q}）');
-    }catch(e){log('影像 : 挂载失败，保持纯色球：'+e.message);}
+function officialImageryViewModels(){
+  var list=Cesium.createDefaultImageryProviderViewModels();
+  ['aerial','labels','road'].forEach(function(k,i){
+    if(!list[i])return;
+    list[i]._creationCommand=Cesium.createCommand(function(){
+      return Promise.resolve(tileProvider(k));
+    });
   });
-}
-/* 官方底图选择器按名称映射到必应的三种样式 */
-function pickTile(name){
-  if(/道路|Road/.test(name))return 'road';
-  if(/标注|with Labels|Labels/.test(name))return 'labels';
-  return 'aerial';
+  return list;
 }
 
 /* ---------- 6. 汉化 ---------- */
@@ -420,8 +305,10 @@ function applyQuality(q){
 }
 function initCesium(){
   try{
+    var imageryViewModels=officialImageryViewModels();
     viewer=new Cesium.Viewer('cesiumContainer',{
-      baseLayer:false,
+      imageryProviderViewModels:imageryViewModels,
+      selectedImageryProviderViewModel:imageryViewModels[0],
       geocoder:true,animation:true,timeline:true,navigationHelpButton:true,
       baseLayerPicker:true,sceneModePicker:true,fullscreenButton:true,homeButton:true,
       shouldAnimate:true});
@@ -455,7 +342,6 @@ function initCesium(){
     }
   }catch(e){}
 
-  setTile('aerial');
   applyQuality(FX.q);
   zhInit();
 
@@ -476,9 +362,7 @@ function initCesium(){
     var vm=viewer.baseLayerPicker.viewModel;
     Cesium.knockout.getObservable(vm,'selectedImagery').subscribe(function(item){
       if(!item)return;
-      var key=pickTile(item.name||'');
-      log('底图选择器 : 选中「'+(item.name||'')+'」→ '+TILE_SRC[key].name);
-      setTile(key);
+      log('官方底图选择器 : 选中「'+(item.name||'')+'」');
     });
   }catch(e){}
 
