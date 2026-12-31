@@ -240,30 +240,113 @@ async function stepCommunityMap(){
   return false;
 }
 
-/* ---------- 4. 汉化 ---------- */
+/* ---------- 4. 汉化（真实替换官方控件文案） ----------
+   Cesium 1.132 的控件文案在 widgets 模板 / knockout viewModel 里，
+   不在 Cesium 全局命名空间上。这里三路一起做：
+   viewModel 的 name/tooltip/category（选择器下拉、按钮 title）、
+   DOM 叶子文本与 title/placeholder，再加 MutationObserver 兜住动态生成。 */
 var ZH={
-  'Search':'搜索','Searching...':'搜索中…','Imagery':'影像','Terrain':'地形','Other':'其他',
-  'Enter a location or coordinates':'输入地名或坐标','No results found':'未找到结果',
-  'Search for a location':'搜索地点','Geocoder':'搜索','Base Layer Picker':'底图选择',
-  'Scene Mode Picker':'视图模式','Navigation Help':'导航帮助','Fullscreen':'全屏',
-  'Home':'主页','Info Box':'信息框','Selection Indicator':'选择指示器',
-  'Animation':'动画','Timeline':'时间轴','2D':'二维','3D':'三维','Columbus View':'哥伦布视图',
-  'Rotate':'旋转','Tilt':'倾斜','Zoom':'缩放','Pan':'平移','Look':'环视'
+  /* 控件按钮 / 输入框 */
+  'View Home':'回到主页','Navigation Instructions':'导航说明','Full screen':'全屏',
+  'Focus camera on object':'聚焦到对象','Enter an address or landmark...':'输入地名或坐标',
+  'Search':'搜索','Searching...':'搜索中…','No results found':'未找到结果',
+  '3D':'三维','2D':'二维','Columbus View':'哥伦布视图',
+  'Today (real-time)':'今天（实时）','Play Reverse':'倒放','Play Forward':'正放','Pause':'暂停',
+  'Data attribution':'数据归属','Data provided by:':'数据提供：',
+  /* 底图选择器 */
+  'Imagery':'影像','Terrain':'地形','Other':'其他','Cesium ion':'Cesium ion',
+  'Bing Maps Aerial':'必应航空影像','Bing Maps Aerial with Labels':'必应航空影像（带标注）',
+  'Bing Maps Roads':'必应道路','Sentinel-2':'哨兵 2 号','Blue Marble':'蓝色弹珠',
+  'Earth at night':'夜间地球','Natural Earth II':'Natural Earth II',
+  'ArcGIS World Imagery':'ArcGIS 世界影像','ArcGIS World Hillshade':'ArcGIS 山体阴影',
+  'Esri World Ocean':'Esri 世界海洋','OpenStreetMap':'OpenStreetMap',
+  'Stadia x Stamen Watercolor':'Stadia 水彩','Stadia x Stamen Toner':'Stadia 黑白',
+  'Stadia Alidade Smooth':'Stadia Alidade 平滑','Stadia Alidade Smooth Dark':'Stadia Alidade 暗色',
+  'WGS84 Ellipsoid':'WGS84 椭球','Cesium World Terrain':'Cesium 世界地形',
+  /* 导航帮助 */
+  'Pan view':'平移视图','Zoom view':'缩放视图','Rotate view':'旋转视图','Tilt view':'倾斜视图',
+  'Left click + drag':'左键拖拽','Right click + drag, or':'右键拖拽，或',
+  'Mouse wheel scroll':'滚轮滚动','Middle click + drag, or':'中键拖拽，或',
+  'CTRL + Left/Right click + drag':'CTRL + 左/右键拖拽',
+  'One finger drag':'单指拖拽','Two finger pinch':'双指捏合',
+  'Two finger drag, same direction':'双指同向拖拽',
+  'Two finger drag, opposite direction':'双指反向拖拽'
 };
-function zhInit(){
+var ZH_SHORT={
+  'Bing Maps aerial imagery, provided by Cesium ion':'必应航空影像（Cesium ion）',
+  'Bing Maps aerial imagery with labels, provided by Cesium ion':'必应航空影像带标注（Cesium ion）',
+  'Bing Maps standard road maps, provided by Cesium ion':'必应道路图（Cesium ion）',
+  'Natural Earth II, darkened for contrast.':'Natural Earth II（降低亮度以增强对比）',
+  'WGS84 standard ellipsoid, also known as EPSG:4326':'WGS84 标准椭球，即 EPSG:4326',
+  'High-resolution global terrain tileset curated from several datasources and hosted by Cesium ion':'Cesium ion 全球高分辨率地形'
+};
+var zhCount=0;
+function zhNorm(s){return String(s||'').replace(/\u00a0/g,' ').replace(/\s+/g,' ').trim();}
+function zhOf(s){
+  var k=zhNorm(s);
+  if(ZH[k])return ZH[k];
+  if(ZH_SHORT[k])return ZH_SHORT[k];
+  /* 长 tooltip 只翻首句，保留来源与版权原文 */
+  for(var t in ZH_SHORT){
+    if(k.indexOf(t)===0)return ZH_SHORT[t]+k.slice(t.length);
+  }
+  return null;
+}
+function zhOne(node){
+  if(!node||node.nodeType!==1)return;
+  var t=node.getAttribute&&node.getAttribute('title');
+  if(t&&t.length<160){var z=zhOf(t);if(z&&z!==t){node.setAttribute('title',z);zhCount++;}}
+  var p=node.getAttribute&&node.getAttribute('placeholder');
+  if(p){var z2=zhOf(p);if(z2&&z2!==p){node.setAttribute('placeholder',z2);zhCount++;}}
+  if(node.children.length===0&&node.textContent&&node.textContent.length<120){
+    var z3=zhOf(node.textContent);
+    if(z3&&z3!==node.textContent){node.textContent=z3;zhCount++;}
+  }
+}
+function zhDom(root){
+  var ns=(root||document).querySelectorAll('*');
+  for(var i=0;i<ns.length;i++)zhOne(ns[i]);
+}
+function zhViewModels(){
   try{
-    if(Cesium.defined&&Cesium.defined(Cesium.__zhDone))return;
-    var patch=function(obj){
-      if(!obj||typeof obj!=='object')return;
-      for(var k in ZH){
-        try{if(Object.prototype.hasOwnProperty.call(obj,k)&&typeof obj[k]==='string'
-            &&obj[k]===k)obj[k]=ZH[k];}catch(e){}
+    var vm=viewer.baseLayerPicker.viewModel,n=0;
+    var lists=[vm.imageryProviderViewModels,vm.terrainProviderViewModels];
+    for(var l=0;l<lists.length;l++){
+      var arr=lists[l]||[];
+      for(var i=0;i<arr.length;i++){
+        var it=arr[i],name=zhOf(it.name),tip=zhOf(it.tooltip);
+        if(name&&name!==it.name){it.name=name;n++;}
+        if(tip&&tip!==it.tooltip){it.tooltip=tip;n++;}
+        if(it.category&&ZH[zhNorm(it.category)]&&ZH[zhNorm(it.category)]!==it.category){
+          try{it._category=ZH[zhNorm(it.category)];n++;}catch(e){}
+        }
       }
-    };
-    patch(Cesium);
-    log('汉化 : 官方控件词条已替换');
-    Cesium.__zhDone=true;
+    }
+    return n;
+  }catch(e){return 0;}
+}
+function zhInit(){
+  if(Cesium.__zhDone)return;
+  var n=zhViewModels();
+  zhDom(document.getElementById('cesiumContainer'));
+  zhDom(document.body);
+  /* 下拉展开、导航帮助、动画按钮等由 knockout 动态生成，持续兜住 */
+  try{
+    var ob=new MutationObserver(function(recs){
+      for(var i=0;i<recs.length;i++){
+        var r=recs[i];
+        if(r.type==='attributes'||r.type==='characterData')zhOne(r.target.nodeType===1?r.target:r.target.parentNode);
+        else if(r.addedNodes)for(var j=0;j<r.addedNodes.length;j++){
+          var a=r.addedNodes[j];
+          if(a.nodeType===1){zhOne(a);zhDom(a);}
+        }
+      }
+    });
+    ob.observe(document.body,{subtree:true,childList:true,attributes:true,
+      attributeFilter:['title','placeholder'],characterData:true});
   }catch(e){}
+  Cesium.__zhDone=true;
+  log('汉化 : 官方控件已替换 '+(zhCount+n)+' 处（viewModel '+n+' / DOM '+zhCount+'），动态文案持续监听');
 }
 
 /* ---------- 5. Viewer：官方控件 + 官方选择器 ---------- */
@@ -287,7 +370,10 @@ function stepViewer(hasCommunity){
     baseLayerPicker:true,sceneModePicker:true,fullscreenButton:true,homeButton:true,
     infoBox:true,selectionIndicator:true,shouldAnimate:true,
     /* 社区大气接管天空，关掉自带天空盒/大气 */
-    skyBox:false,skyAtmosphere:false
+    skyBox:false,skyAtmosphere:false,
+    /* 不让 Cesium 弹「Rendering has stopped」红面板把整页封住，
+       着色器失败由下面的 renderError 兜底自行卸阶段并恢复渲染循环 */
+    showRenderLoopErrors:false
   };
   var officialVMs=Cesium.createDefaultImageryProviderViewModels();
   var allVMs=officialVMs;
@@ -303,13 +389,46 @@ function stepViewer(hasCommunity){
   opts.selectedImageryProviderViewModel=natural||officialVMs[0];
 
   viewer=new Cesium.Viewer('cesiumContainer',opts);
+  /* 双保险：构造选项 + 运行时属性，确保任何 shader 编译失败都不弹
+     「Rendering has stopped」红面板、不封住整页 */
+  try{viewer.cesiumWidget.showRenderLoopErrors=false;}catch(e){}
   viewer.resolutionScale=SET.pr;
   viewer.scene.globe.maximumScreenSpaceError=SET.sse;
   viewer.scene.globe.enableLighting=false;
   viewer.scene.fog.enabled=true;
   try{viewer.scene.globe.tileCacheSize=120;}catch(e){}
   try{viewer.scene.renderError.addEventListener(function(s,e){
-    log('Cesium 渲染告警：'+(e&&e.message||''));});}catch(e){}
+    var msg=(e&&e.message||'');
+    log('Cesium 渲染告警：'+msg);
+    /* 体积云/大气这类自定义 fragmentShader 在部分移动 WebView 上编译不过，
+       一旦触发就整链卸下并重启渲染循环，画面回到 Cesium 原生，不弹红面板 */
+    if(/shader|compile|program/i.test(msg)){
+      try{
+        var st=viewer.scene.postProcessStages;
+        for(var i=st.length-1;i>=0;i--){
+          try{st.remove(st.get(i));}catch(err){}
+        }
+      }catch(err){}
+      if(STATE.pipeline){try{STATE.pipeline.destroy();}catch(err){} STATE.pipeline=null;}
+      STATE.atmStages=[];STATE.atmReady=false;STATE.gfxDegraded=true;
+      log('光影 : 当前设备着色器编译失败，已自动卸下社区光影并恢复原生渲染（不弹错误面板、不停渲染）');
+      /* 等当前错误帧结束再补一条 Cesium 自带安全光影，页面不会变成"没光影" */
+      setTimeout(function(){
+        try{
+          var st=viewer.scene.postProcessStages;
+          var bl=Cesium.PostProcessStageLibrary.createBloomStage();
+          bl.uniforms.brightness=0;bl.uniforms.stepSize=1.0;
+          st.add(bl);st.add(Cesium.PostProcessStageLibrary.createFXAAStage());
+          STATE.atmStages=[bl,st.get(st.length-1)];
+          log('光影 : 已降级为官方 Bloom → FXAA，画面与交互正常');
+        }catch(err){log('光影 : 安全光影未挂载（'+err.message+'），保持原生渲染');}
+      },0);
+    }
+    try{
+      var w=viewer.cesiumWidget;
+      if(w&&!w.useDefaultRenderLoop)w.useDefaultRenderLoop=true;
+    }catch(err){}
+  });}catch(e){}
   try{
     viewer.scene.screenSpaceCameraController.minimumZoomDistance=100;
     viewer.scene.screenSpaceCameraController.enableCollisionDetection=true;
@@ -375,8 +494,24 @@ function atmFetch(u,o){
   }
   return REAL_FETCH(u,o);
 }
+/* 体积云 shader 用 sampler3D + 十余个纹理单元 + half-float RT，
+   WebGL1 / 部分移动 WebView 必然编译失败。先探能力再决定挂不挂。 */
+function gfxCaps(){
+  try{
+    var ctx=viewer.scene.context,gl=ctx._gl||ctx.gl;
+    var w2=!!(ctx.webgl2||(typeof WebGL2RenderingContext!=='undefined'&&gl instanceof WebGL2RenderingContext));
+    var d3=gl&&gl.MAX_3D_TEXTURE_SIZE?gl.getParameter(gl.MAX_3D_TEXTURE_SIZE):0;
+    var units=gl?gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS):0;
+    var half=!!(ctx.halfFloatingPointTexture&&ctx.colorBufferHalfFloat);
+    var ok=w2&&d3>=64&&units>=24&&half;
+    if(!ok)log('光影 : 图形能力 WebGL2='+w2+' 3D纹理='+d3+' 纹理单元='+units
+      +' halfFloat='+half+' → 体积云不可用，跳过以免着色器编译失败');
+    return ok;
+  }catch(e){return false;}
+}
 async function stepAtmosphere(){
   if(!CFG.atm){log('光影 : 已关闭（?atm=off / ?novis=1）');return;}
+  if(STATE.gfxDegraded){log('光影 : 设备已判定着色器不兼容，保持原生渲染，不再挂自定义阶段');return;}
   if(!viewer)return;
   var stages=viewer.scene.postProcessStages;
   var slow=setTimeout(function(){
@@ -395,7 +530,8 @@ async function stepAtmosphere(){
        并带 BSM 云影 / 丁达尔 / TAA 的 preRender / postRender 监听；
        云纹理、蓝噪声、LUT、shader 全部按 gh 在线路径 fetch。
        ?clouds=off 可只留 Bruneton 大气单段作对比。 */
-    if(CFG.clouds){
+    var cloudOK=CFG.clouds&&gfxCaps();
+    if(cloudOK){
       STATE.pipeline=await createCloudAtmosphere(viewer,{
         cloudsAssetsBase:CLOUD_ASSETS,
         brunetonShaderBase:BRUNETON_SHADERS,
@@ -412,6 +548,19 @@ async function stepAtmosphere(){
       log('光影 : 体积云管线就绪，链长 '+stages.length
         +'，云纹理 '+Object.keys(tex).filter(function(k){return !!tex[k];}).join('/')
         +'，云层可见 '+STATE.pipeline.params.cloudsVisible);
+    }else if(CFG.clouds){
+      /* 能力不够时不再挂任何自定义 shader（大气同样用 sampler3D），
+         换 Cesium 自带 Bloom + FXAA，纯 2D、随 Cesium.js 一起加载，绝不编译失败 */
+      var bloom=Cesium.PostProcessStageLibrary.createBloomStage();
+      bloom.uniforms.brightness=0;bloom.uniforms.stepSize=1.0;
+      var fxaa=Cesium.PostProcessStageLibrary.createFXAAStage();
+      stages.add(bloom);stages.add(fxaa);
+      removeGuiPanels();
+      STATE.atmStages=[];
+      for(var bi=0;bi<stages.length;bi++)STATE.atmStages.push(stages.get(bi));
+      STATE.atmReady=true;
+      log('光影 : 体积云能力不足，已换官方 Bloom → FXAA 安全链（链长 '+stages.length+'），不挂社区自定义 shader');
+      return;
     }else{
       var atm=new AtmospherePostProcess(viewer,{
         assetsBaseUrl:ATM_ASSETS,shaderBaseUrl:ATM_SHADERS,
